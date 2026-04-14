@@ -1,0 +1,617 @@
+﻿@page "/sellerHome"
+@inject IJSRuntime JSRuntime
+@inject NavigationManager NavigationManager
+@using AutomathetionService.Services
+@using SystemToMarketplace.Models
+@using Microsoft.EntityFrameworkCore
+@inject AuthService AuthService
+@inject AutoSystemForMarketplaceContext Context
+@rendermode InteractiveServer
+<link href="css/sellerHome.css?v=@(DateTime.Now.Ticks)" rel="stylesheet" />
+
+<nav class="top-nav">
+    <div class="nav-container">
+        <div class="nav-brand">REIGN</div>
+        <ul class="nav-menu" style="margin-left: auto;">
+            <li><a href="/sellerHome" class="nav-link active">Аналитика</a></li>
+            <li><a href="/products" class="nav-link">Товары</a></li>
+            <li><a href="/orders" class="nav-link">Заказы</a></li>
+            <li><a href="/taskSeller" class="nav-link">Задачи</a></li>
+            <li><a href="#" class="nav-link" @onclick="Logout">Выйти</a></li>
+        </ul>
+    </div>
+</nav>
+
+@if (isInitialized)
+{
+    <div class="dashboard-container">
+        <div class="metrics-grid">
+            <div class="metric-card clickable" @onclick="() => ShowOrdersModal()">
+                <div class="metric-icon">🔄</div>
+                <div class="metric-content">
+                    <h3>Заказы</h3>
+                    <p class="metric-value">@ordersCount.ToString("N0")</p>
+                </div>
+            </div>
+
+            <div class="metric-card clickable" @onclick="() => ShowBuyoutsModal()">
+                <div class="metric-icon">📦</div>
+                <div class="metric-content">
+                    <h3>Выкупы</h3>
+                    <p class="metric-value">@buyoutsCount.ToString("N0")</p>
+                </div>
+            </div>
+        </div>
+    </div>
+}
+else
+{
+    <div class="dashboard-container">
+        <div class="metrics-grid">
+            <div class="metric-card">
+                <div class="metric-content">
+                    <h3>Загрузка...</h3>
+                </div>
+            </div>
+        </div>
+    </div>
+}
+
+<!-- Модальное окно заказов -->
+@if (showOrdersModal)
+{
+    <div class="modal-overlay" @onclick="CloseOrdersModal">
+        <div class="modal-content large-modal" @onclick:stopPropagation>
+            <div class="modal-header">
+                <h3>📋 Список заказов</h3>
+                <button class="modal-close" @onclick="CloseOrdersModal">×</button>
+            </div>
+            <div class="modal-body">
+                <div class="table-toolbar">
+                    <button class="btn-export" @onclick="ExportToExcel">📎 Экспорт в Excel</button>
+                </div>
+                <div class="table-container">
+                    <table class="data-table">
+                        <thead>
+                            <tr>
+                                <th>ID заказа</th>
+                                <th>Покупатель</th>
+                                <th>Сумма</th>
+                                <th>Дата</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            @if (ordersList.Any())
+                            {
+                                @foreach (var order in ordersList)
+                                {
+                                    <tr>
+                                        <td>@order.OrderId</td>
+                                        <td>@order.BuyerEmail</td>
+                                        <td>@order.TotalAmount.ToString("N0") ₽</td>
+                                        <td>@order.OrderDate.ToString("dd.MM.yyyy")</td>
+                                    </tr>
+                                }
+                            }
+                            else
+                            {
+                                <tr>
+                                    <td colspan="4" class="empty-table">Нет данных о заказах</td>
+                                </tr>
+                            }
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+            <div class="modal-actions">
+                <button class="btn-secondary" @onclick="CloseOrdersModal">Закрыть</button>
+            </div>
+        </div>
+    </div>
+}
+
+<!-- Модальное окно выкупов -->
+@if (showBuyoutsModal)
+{
+    <div class="modal-overlay" @onclick="CloseBuyoutsModal">
+        <div class="modal-content large-modal" @onclick:stopPropagation>
+            <div class="modal-header">
+                <h3>✅ Список выкупов</h3>
+                <button class="modal-close" @onclick="CloseBuyoutsModal">×</button>
+            </div>
+            <div class="modal-body">
+                <div class="table-toolbar">
+                    <button class="btn-export" @onclick="ExportToExcel">📎 Экспорт в Excel</button>
+                </div>
+                <div class="table-container">
+                    <table class="data-table">
+                        <thead>
+                            <tr>
+                                <th>ID заказа</th>
+                                <th>Покупатель</th>
+                                <th>Сумма</th>
+                                <th>Дата выкупа</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            @if (buyoutsList.Any())
+                            {
+                                @foreach (var buyout in buyoutsList)
+                                {
+                                    <tr>
+                                        <td>@buyout.OrderId</td>
+                                        <td>@buyout.BuyerEmail</td>
+                                        <td>@buyout.TotalAmount.ToString("N0") ₽</td>
+                                        <td>@buyout.BuyoutDate.ToString("dd.MM.yyyy")</td>
+                                    </tr>
+                                }
+                            }
+                            else
+                            {
+                                <tr>
+                                    <td colspan="4" class="empty-table">Нет данных о выкупах</td>
+                                </tr>
+                            }
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+            <div class="modal-actions">
+                <button class="btn-secondary" @onclick="CloseBuyoutsModal">Закрыть</button>
+            </div>
+        </div>
+    </div>
+}
+
+@code {
+    private bool isInitialized = false;
+
+    // Основные метрики
+    private int ordersCount = 0;
+    private int buyoutsCount = 0;
+
+    // Модальные окна
+    private bool showOrdersModal = false;
+    private bool showBuyoutsModal = false;
+
+    // Списки для таблиц
+    private List<OrderInfo> ordersList = new();
+    private List<BuyoutInfo> buyoutsList = new();
+
+    protected override async System.Threading.Tasks.Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (firstRender)
+        {
+            await CheckAuthentication();
+            if (isInitialized)
+            {
+                await LoadRealData();
+                StateHasChanged();
+            }
+        }
+    }
+
+    private async System.Threading.Tasks.Task RefreshAllData()
+    {
+        try
+        {
+            var sellerId = await GetSellerId();
+            if (sellerId == null) return;
+
+            // Получаем товары продавца
+            var sellerProducts = await Context.PresentCards
+                .Where(p => p.SellerId == sellerId.Value)
+                .Select(p => p.PresentCardId)
+                .ToListAsync();
+
+            if (!sellerProducts.Any())
+            {
+                ordersCount = 0;
+                buyoutsCount = 0;
+                ordersList.Clear();
+                buyoutsList.Clear();
+                StateHasChanged();
+                return;
+            }
+
+            // Получаем уникальные заказы
+            var orderIds = await Context.OrderItems
+                .Where(oi => sellerProducts.Contains(oi.PresentCardId))
+                .Select(oi => oi.OrderId)
+                .Distinct()
+                .ToListAsync();
+
+            var orders = await Context.Orders
+                .Where(o => orderIds.Contains(o.OrderId))
+                .ToListAsync();
+
+            ordersCount = orders.Count;
+            ordersList = orders.Select(o => new OrderInfo
+            {
+                OrderId = o.OrderId,
+                BuyerEmail = o.ByerId,
+                TotalAmount = o.TotalAmount,
+                OrderDate = o.OrderDate ?? DateTime.Now
+            }).ToList();
+
+            // Обновляем выкупы
+            await UpdateBuyoutsData(sellerProducts, orders);
+
+            StateHasChanged();
+        }
+        catch (Exception ex)
+        {
+            Console.WriteLine($"Ошибка обновления данных: {ex.Message}");
+        }
+    }
+
+    // Выделяем логику обновления выкупов в отдельный метод
+    // Выделяем логику обновления выкупов в отдельный метод
+    private async System.Threading.Tasks.Task UpdateBuyoutsData(List<int> sellerProducts, List<Order> orders)
+    {
+        var buyoutOrders = new List<BuyoutInfo>();
+
+        foreach (var order in orders)
+        {
+            var orderItems = await Context.OrderItems
+                .Include(oi => oi.PresentCard)
+                .ThenInclude(pc => pc.ProductPrices)
+                .Where(oi => oi.OrderId == order.OrderId && sellerProducts.Contains(oi.PresentCardId))
+                .ToListAsync();
+
+            if (!orderItems.Any()) continue;
+
+            bool allCompleted = true;
+            decimal sellerItemsTotal = 0;
+
+            foreach (var item in orderItems)
+            {
+                var lastStatus = await Context.StatusHistoryOrders
+                    .Include(sh => sh.DictionaryStatusHistory)
+                    .Where(sh => sh.OrderItemsId == item.OrderItemsId)
+                    .OrderByDescending(sh => sh.DataEdit)
+                    .FirstOrDefaultAsync();
+
+                var status = lastStatus?.DictionaryStatusHistory?.StatusName ?? "Оформлен";
+
+                bool isCompleted = status == "Доставлен" ||
+                                  status == "Выкуплен" ||
+                                  status == "Завершен" ||
+                                  status == "Получен" ||
+                                  status == "Закрыт";
+
+                if (!isCompleted)
+                {
+                    allCompleted = false;
+                    break;
+                }
+
+                // Суммируем стоимость товаров продавца
+                var productPrice = item.PresentCard?.ProductPrices?.FirstOrDefault()?.Price ?? 0;
+                sellerItemsTotal += productPrice * item.Count;
+            }
+
+            if (allCompleted)
+            {
+                buyoutOrders.Add(new BuyoutInfo
+                {
+                    OrderId = order.OrderId,
+                    BuyerEmail = order.ByerId,
+                    TotalAmount = sellerItemsTotal,
+                    BuyoutDate = order.OrderDate ?? DateTime.Now
+                });
+            }
+        }
+
+        buyoutsCount = buyoutOrders.Count;
+        buyoutsList = buyoutOrders;
+    }
+    private async System.Threading.Tasks.Task CheckAuthentication()
+    {
+        try
+        {
+            var isAuthenticated = await JSRuntime.InvokeAsync<string>("localStorage.getItem", "isAuthenticated");
+            if (isAuthenticated != "true")
+            {
+                NavigationManager.NavigateTo("/");
+                return;
+            }
+            isInitialized = true;
+            StateHasChanged();
+        }
+        catch (Exception ex)
+        {
+            Console.WriteLine($"Authentication error: {ex.Message}");
+        }
+    }
+    private async Task<int?> GetSellerId()
+    {
+        try
+        {
+            var email = await JSRuntime.InvokeAsync<string>("localStorage.getItem", "userEmail");
+            Console.WriteLine($"Email из localStorage: {email}");
+        
+            if (string.IsNullOrEmpty(email)) return null;
+
+            var seller = await Context.Sellers.FirstOrDefaultAsync(s => s.Email == email);
+            Console.WriteLine($"Найден продавец: {seller?.SellerId} - {seller?.Email}");
+        
+            return seller?.SellerId;
+        }
+        catch (Exception ex)
+        {
+            Console.WriteLine($"Ошибка получения ID продавца: {ex.Message}");
+            return null;
+        }
+    }
+    // protected override async System.Threading.Tasks.Task OnInitializedAsync()
+    // {
+    //     await CheckAuthentication();
+    //     if (isInitialized)
+    //     {
+    //         await LoadRealData();
+    //     }
+    // }
+    private async System.Threading.Tasks.Task LoadRealData()
+    {
+        try
+        {
+            var sellerId = await GetSellerId();
+            if (sellerId == null) return;
+
+            // Получаем товары продавца
+            var sellerProducts = await Context.PresentCards
+                .Where(p => p.SellerId == sellerId.Value)
+                .Select(p => p.PresentCardId)
+                .ToListAsync();
+
+            if (!sellerProducts.Any())
+            {
+                Console.WriteLine("У продавца нет товаров");
+                ordersCount = 0;
+                buyoutsCount = 0;
+                StateHasChanged();
+                return;
+            }
+
+            // Получаем уникальные заказы, содержащие товары продавца
+            var orderIds = await Context.OrderItems
+                .Where(oi => sellerProducts.Contains(oi.PresentCardId))
+                .Select(oi => oi.OrderId)
+                .Distinct()
+                .ToListAsync();
+
+            var orders = await Context.Orders
+                .Where(o => orderIds.Contains(o.OrderId))
+                .ToListAsync();
+
+            ordersCount = orders.Count;
+
+            // Заполняем список заказов
+            ordersList = orders.Select(o => new OrderInfo
+            {
+                OrderId = o.OrderId,
+                BuyerEmail = o.ByerId,
+                TotalAmount = o.TotalAmount,
+                OrderDate = o.OrderDate ?? DateTime.Now
+            }).ToList();
+
+            // ПРОСТО ВЫЗЫВАЕМ СУЩЕСТВУЮЩИЙ МЕТОД ДЛЯ ВЫКУПОВ
+            await RefreshBuyoutsData();
+
+            Console.WriteLine($"Загружено заказов: {ordersCount}, выкупов: {buyoutsCount}");
+            StateHasChanged();
+        }
+        catch (Exception ex)
+        {
+            Console.WriteLine($"Ошибка загрузки данных: {ex.Message}");
+            ordersCount = 0;
+            buyoutsCount = 0;
+        }
+    }
+
+   
+
+    private void ShowOrdersModal()
+    {
+        showOrdersModal = true;
+        _ = RefreshOrdersData();
+        StateHasChanged();
+    }
+
+    private void CloseOrdersModal()
+    {
+        showOrdersModal = false;
+        StateHasChanged();
+    }
+
+    private void ShowBuyoutsModal()
+    {
+        showBuyoutsModal = true;
+        _ = RefreshBuyoutsData();
+        StateHasChanged();
+    }
+    private async System.Threading.Tasks.Task RefreshOrdersData()
+    {
+        try
+        {
+            var sellerId = await GetSellerId();
+            if (sellerId == null) return;
+
+            var sellerProducts = await Context.PresentCards
+                .Where(p => p.SellerId == sellerId.Value)
+                .Select(p => p.PresentCardId)
+                .ToListAsync();
+
+            if (!sellerProducts.Any())
+            {
+                ordersList.Clear();
+                ordersCount = 0;
+                StateHasChanged();
+                return;
+            }
+
+            var orderIds = await Context.OrderItems
+                .Where(oi => sellerProducts.Contains(oi.PresentCardId))
+                .Select(oi => oi.OrderId)
+                .Distinct()
+                .ToListAsync();
+
+            var orders = await Context.Orders
+                .Where(o => orderIds.Contains(o.OrderId))
+                .ToListAsync();
+
+            ordersCount = orders.Count;
+            ordersList = orders.Select(o => new OrderInfo
+            {
+                OrderId = o.OrderId,
+                BuyerEmail = o.ByerId,
+                TotalAmount = o.TotalAmount,
+                OrderDate = o.OrderDate ?? DateTime.Now
+            }).ToList();
+
+            StateHasChanged();
+        }
+        catch (Exception ex)
+        {
+            Console.WriteLine($"Ошибка обновления заказов: {ex.Message}");
+        }
+    }
+    // Новый метод для обновления данных выкупов
+    // Новый метод для обновления данных выкупов
+    private async System.Threading.Tasks.Task RefreshBuyoutsData()
+    {
+        try
+        {
+            var sellerId = await GetSellerId();
+            if (sellerId == null) return;
+
+            var sellerProducts = await Context.PresentCards
+                .Where(p => p.SellerId == sellerId.Value)
+                .Select(p => p.PresentCardId)
+                .ToListAsync();
+
+            if (!sellerProducts.Any())
+            {
+                buyoutsList.Clear();
+                buyoutsCount = 0;
+                await InvokeAsync(StateHasChanged);
+                return;
+            }
+
+            var orderIds = await Context.OrderItems
+                .Where(oi => sellerProducts.Contains(oi.PresentCardId))
+                .Select(oi => oi.OrderId)
+                .Distinct()
+                .ToListAsync();
+
+            var orders = await Context.Orders
+                .Where(o => orderIds.Contains(o.OrderId))
+                .ToListAsync();
+
+            var buyoutOrders = new List<BuyoutInfo>();
+
+            foreach (var order in orders)
+            {
+                var orderItems = await Context.OrderItems
+                    .Include(oi => oi.PresentCard)
+                    .ThenInclude(pc => pc.ProductPrices)
+                    .Where(oi => oi.OrderId == order.OrderId && sellerProducts.Contains(oi.PresentCardId))
+                    .ToListAsync();
+
+                if (!orderItems.Any()) continue;
+
+                bool allCompleted = true;
+                decimal sellerItemsTotal = 0;
+
+                foreach (var item in orderItems)
+                {
+                    // Получаем последний статус товара
+                    var lastStatus = await Context.StatusHistoryOrders
+                        .Include(sh => sh.DictionaryStatusHistory)
+                        .Where(sh => sh.OrderItemsId == item.OrderItemsId)
+                        .OrderByDescending(sh => sh.DataEdit)
+                        .FirstOrDefaultAsync();
+
+                    var status = lastStatus?.DictionaryStatusHistory?.StatusName ?? "Оформлен";
+                
+                    // Проверяем, является ли статус завершающим
+                    bool isCompleted = status == "Доставлен" ||
+                                      status == "Выкуплен" ||
+                                      status == "Завершен" ||
+                                      status == "Получен" ||
+                                      status == "Закрыт";
+
+                    if (!isCompleted)
+                    {
+                        allCompleted = false;
+                        break;
+                    }
+
+                    // Суммируем стоимость товаров продавца
+                    var productPrice = item.PresentCard?.ProductPrices?.FirstOrDefault()?.Price ?? 0;
+                    sellerItemsTotal += productPrice * item.Count;
+                }
+
+                if (allCompleted)
+                {
+                    buyoutOrders.Add(new BuyoutInfo
+                    {
+                        OrderId = order.OrderId,
+                        BuyerEmail = order.ByerId,
+                        TotalAmount = sellerItemsTotal, // Теперь здесь сумма только товаров продавца
+                        BuyoutDate = order.OrderDate ?? DateTime.Now
+                    });
+                }
+            }
+
+            buyoutsCount = buyoutOrders.Count;
+            buyoutsList = buyoutOrders;
+
+            Console.WriteLine($"Найдено выкупов: {buyoutsCount}");
+            await InvokeAsync(StateHasChanged);
+        }
+        catch (Exception ex)
+        {
+            Console.WriteLine($"Ошибка обновления выкупов: {ex.Message}");
+        }
+    }
+    private void CloseBuyoutsModal()
+    {
+        showBuyoutsModal = false;
+        StateHasChanged();
+    }
+
+    private void ExportToExcel()
+    {
+        // Логика экспорта будет добавлена позже
+        Console.WriteLine("Экспорт в Excel - заглушка");
+    }
+
+    private async System.Threading.Tasks.Task Logout()
+    {
+        AuthService.Logout();
+        await JSRuntime.InvokeVoidAsync("localStorage.removeItem", "userEmail");
+        await JSRuntime.InvokeVoidAsync("localStorage.removeItem", "userRole");
+        await JSRuntime.InvokeVoidAsync("localStorage.removeItem", "userName");
+        await JSRuntime.InvokeVoidAsync("localStorage.removeItem", "isAuthenticated");
+        NavigationManager.NavigateTo("/");
+    }
+
+    // DTO классы
+    private class OrderInfo
+    {
+        public int OrderId { get; set; }
+        public string BuyerEmail { get; set; } = string.Empty;
+        public decimal TotalAmount { get; set; }
+        public DateTime OrderDate { get; set; }
+    }
+
+    private class BuyoutInfo
+    {
+        public int OrderId { get; set; }
+        public string BuyerEmail { get; set; } = string.Empty;
+        public decimal TotalAmount { get; set; } 
+        public DateTime BuyoutDate { get; set; }
+    }
+}

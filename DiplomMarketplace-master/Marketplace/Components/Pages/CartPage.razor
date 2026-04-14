@@ -1,0 +1,344 @@
+﻿@page "/cart"
+@using Microsoft.Extensions.Logging
+@using Marketplace.Services
+@using Marketplace.Models
+@inject IProductService ProductService
+@inject IOrderService OrderService
+@inject IJSRuntime JSRuntime
+@inject NavigationManager NavigationManager
+@inject UserService UserService
+@rendermode InteractiveServer
+
+<link href="css/cr.css?v=@(DateTime.Now.Ticks)" rel="stylesheet" />
+
+<!-- Верхняя панель навигации -->
+<nav class="top-nav">
+    <div class="nav-container">
+        <div class="nav-brand">VALUED</div>
+        <ul class="nav-menu" style="margin-left: auto;">
+            <li><a href="/" class="nav-link">Главная</a></li>
+            <li><a href="/profile" class="nav-link">Профиль</a></li>
+            <li><a href="/cart" class="nav-link cart-link active">Корзина (@cartItemsCount)</a></li>
+        </ul>
+    </div>
+</nav>
+
+<!-- Модальное окно подтверждения удаления -->
+@if (showDeleteConfirmation)
+{
+    <div class="modal-overlay" @onclick="CancelDelete">
+        <div class="modal-content confirmation-modal" @onclick:stopPropagation>
+            <div class="modal-header">
+                <h3>Удаление товара</h3>
+                <button class="modal-close" @onclick="CancelDelete">×</button>
+            </div>
+            <div class="modal-body">
+                <p>Вы уверены, что хотите удалить товар "<strong>@productToDeleteName</strong>" из корзины?</p>
+                <div class="confirmation-buttons">
+                    <button class="btn btn-cancel" @onclick="CancelDelete">Отмена</button>
+                    <button class="btn btn-confirm" @onclick="ConfirmDelete">Удалить</button>
+                </div>
+            </div>
+        </div>
+    </div>
+}
+
+<div class="cart-container">
+    <h1>Корзина</h1>
+
+    @if (cartItems?.Any() == true)
+    {
+        <div class="cart-content">
+            <div class="cart-items">
+                <!-- Шапка с выбором всех товаров -->
+                <div class="cart-header">
+                    <label class="select-all">
+                        <input type="checkbox" checked="@selectAll" @onchange="ToggleSelectAll" />
+                        <span>Выбрать все (@selectedCount из @cartItems.Count)</span>
+                    </label>
+                    <div class="header-actions">
+                        <button class="btn-remove-selected" @onclick="RemoveSelected" disabled="@(selectedCount == 0)">
+                            Удалить выбранные
+                        </button>
+                    </div>
+                </div>
+
+                @foreach (var cartItem in cartItems)
+                {
+                    var product = products.FirstOrDefault(p => p.PresentCardId == cartItem.PresentCardId);
+                    if (product != null)
+                    {
+                        var isSelected = selectedItems.Contains(cartItem.CartItemId);
+                        <div class="cart-item-card @(isSelected ? "selected" : "")">
+                            <div class="item-select">
+                                <input type="checkbox"
+                                       class="item-checkbox"
+                                       value="@cartItem.CartItemId"
+                                       checked="@selectedItems.Contains(cartItem.CartItemId)"
+                                       @onchange="(ChangeEventArgs e) => UpdateSelection(cartItem.CartItemId, e.Value is not null && (bool)e.Value)" />
+                            </div>
+                            <div class="product-info">
+                                <img src="@product.Images" class="product-image" alt="@product.Name" />
+                                <div class="product-details">
+                                    <h3 class="product-name">@product.Name</h3>
+                                    <p class="product-description">@product.Description</p>
+                                    <div class="price">@product.Price руб.</div>
+                                </div>
+                            </div>
+
+                            <div class="quantity-controls">
+                                <button class="quantity-btn" @onclick="() => DecreaseQuantity(cartItem)">-</button>
+                                <span class="quantity">@cartItem.Quantity</span>
+                                <button class="quantity-btn" @onclick="() => IncreaseQuantity(cartItem)">+</button>
+                                <button class="remove-btn" @onclick="() => ShowDeleteConfirmation(cartItem, product.Name)">🗑️</button>
+                            </div>
+
+                            <div class="item-total">
+                                @CalculateItemTotal(cartItem) руб.
+                            </div>
+                        </div>
+                    }
+                }
+            </div>
+
+            <div class="cart-summary">
+                <div class="summary-card">
+                    <h3>Ваш заказ</h3>
+                    <div class="summary-row">
+                        <span>Выбрано товаров</span>
+                        <span>@selectedCount шт.</span>
+                    </div>
+                    <div class="summary-row">
+                        <span>Сумма выбранных</span>
+                        <span>@CalculateSelectedSubtotal() руб.</span>
+                    </div>
+                    <div class="summary-row">
+                        <span>Доставка</span>
+                        <span>Бесплатно</span>
+                    </div>
+                    <div class="summary-row total">
+                        <span>Итого к оплате</span>
+                        <span>@CalculateSelectedSubtotal() руб.</span>
+                    </div>
+
+                    <div class="delivery-info">
+                        <h4>Доставка</h4>
+                        <p>@deliveryDate</p>
+                    </div>
+
+                    <button class="checkout-btn" @onclick="ProceedToCheckout" disabled="@(selectedCount == 0)">
+                        Перейти к оформлению (@selectedCount)
+                    </button>
+                </div>
+            </div>
+        </div>
+    }
+    else
+    {
+        <div class="empty-cart">
+            <h2>Корзина пуста</h2>
+            <p>Добавьте товары из каталога</p>
+            <button class="continue-shopping-btn" @onclick="ContinueShopping">
+                Продолжить покупки
+            </button>
+        </div>
+    }
+</div>
+
+@code {
+    private List<CartItem> cartItems = new();
+    private List<PresentCard> products = new();
+    private string deliveryDate = "";
+    private int cartItemsCount = 0;
+    private Random random = new();
+
+    private bool showDeleteConfirmation = false;
+    private CartItem? cartItemToDelete = null;
+    private string productToDeleteName = "";
+    
+    // Для выбора товаров
+    private List<int> selectedItems = new();
+    private bool selectAll = false;
+
+    protected override async System.Threading.Tasks.Task OnInitializedAsync()
+    {
+        await LoadProducts();
+        await LoadUserCart();
+        SetDeliveryDate();
+    }
+
+    private async System.Threading.Tasks.Task LoadProducts()
+    {
+        products = await ProductService.GetProductsAsync();
+    }
+
+    private async System.Threading.Tasks.Task LoadUserCart()
+    {
+        if (!string.IsNullOrEmpty(UserService.currentUser?.Email))
+        {
+            cartItems = await ProductService.GetUserCartItemsAsync(UserService.currentUser.Email);
+            cartItemsCount = await ProductService.GetCartItemsCountAsync(UserService.currentUser.Email);
+            
+            // Сбрасываем выбранные товары при загрузке
+            selectedItems.Clear();
+            selectAll = false;
+            
+            StateHasChanged();
+        }
+    }
+
+    private void SetDeliveryDate()
+    {
+        var daysToAdd = random.Next(1, 4);
+        var delivery = DateTime.Now.AddDays(daysToAdd);
+        deliveryDate = $"Доставим {delivery:dd.MM.yyyy}";
+    }
+
+    private string CalculateItemTotal(CartItem cartItem)
+    {
+        var product = products.FirstOrDefault(p => p.PresentCardId == cartItem.PresentCardId);
+        if (product != null)
+        {
+            return (product.Price * cartItem.Quantity).ToString("N2");
+        }
+        return "0";
+    }
+
+    private decimal CalculateSelectedSubtotal()
+    {
+        decimal total = 0;
+        foreach (var cartItem in cartItems)
+        {
+            if (selectedItems.Contains(cartItem.CartItemId))
+            {
+                var product = products.FirstOrDefault(p => p.PresentCardId == cartItem.PresentCardId);
+                if (product != null)
+                {
+                    total += product.Price * cartItem.Quantity;
+                }
+            }
+        }
+        return total;
+    }
+
+    private int selectedCount => selectedItems.Count;
+
+    private void ToggleSelectAll(ChangeEventArgs e)
+    {
+        selectAll = e.Value is not null && (bool)e.Value;
+        if (selectAll)
+        {
+            selectedItems = cartItems.Select(c => c.CartItemId).ToList();
+        }
+        else
+        {
+            selectedItems.Clear();
+        }
+        StateHasChanged();
+    }
+
+    private void UpdateSelection(int cartItemId, bool isChecked)
+    {
+        if (isChecked)
+        {
+            if (!selectedItems.Contains(cartItemId))
+                selectedItems.Add(cartItemId);
+        }
+        else
+        {
+            selectedItems.Remove(cartItemId);
+        }
+        selectAll = selectedItems.Count == cartItems.Count;
+        StateHasChanged();
+    }
+
+    private void UpdateSelection()
+    {
+        selectAll = selectedItems.Count == cartItems.Count;
+        StateHasChanged();
+    }
+
+    private async System.Threading.Tasks.Task IncreaseQuantity(CartItem cartItem)
+    {
+        await ProductService.UpdateCartItemQuantityAsync(cartItem.CartItemId, cartItem.Quantity + 1);
+        await LoadUserCart();
+        StateHasChanged();
+    }
+
+    private async System.Threading.Tasks.Task DecreaseQuantity(CartItem cartItem)
+    {
+        if (cartItem.Quantity > 1)
+        {
+            await ProductService.UpdateCartItemQuantityAsync(cartItem.CartItemId, cartItem.Quantity - 1);
+            await LoadUserCart();
+            StateHasChanged();
+        }
+        else
+        {
+            var product = products.FirstOrDefault(p => p.PresentCardId == cartItem.PresentCardId);
+            if (product != null)
+            {
+                ShowDeleteConfirmation(cartItem, product.Name);
+            }
+        }
+    }
+
+    private void ShowDeleteConfirmation(CartItem cartItem, string productName)
+    {
+        cartItemToDelete = cartItem;
+        productToDeleteName = productName;
+        showDeleteConfirmation = true;
+        StateHasChanged();
+    }
+
+    private async System.Threading.Tasks.Task ConfirmDelete()
+    {
+        if (cartItemToDelete != null)
+        {
+            await ProductService.RemoveFromCartAsync(cartItemToDelete.CartItemId);
+            await LoadUserCart();
+        }
+
+        showDeleteConfirmation = false;
+        cartItemToDelete = null;
+        productToDeleteName = "";
+        StateHasChanged();
+    }
+
+    private async System.Threading.Tasks.Task RemoveSelected()
+    {
+        foreach (var itemId in selectedItems.ToList())
+        {
+            await ProductService.RemoveFromCartAsync(itemId);
+        }
+        await LoadUserCart();
+        StateHasChanged();
+    }
+
+    private void CancelDelete()
+    {
+        showDeleteConfirmation = false;
+        cartItemToDelete = null;
+        productToDeleteName = "";
+        StateHasChanged();
+    }
+
+    private void ProceedToCheckout()
+    {
+        if (selectedItems.Any())
+        {
+            var selectedProductIds = cartItems
+                .Where(c => selectedItems.Contains(c.CartItemId))
+                .Select(c => c.PresentCardId.ToString())
+                .ToList();
+        
+            var selectedIds = string.Join(",", selectedProductIds);
+            NavigationManager.NavigateTo($"/checkout?selected={selectedIds}");
+        }
+    }
+
+    private void ContinueShopping()
+    {
+        NavigationManager.NavigateTo("/");
+    }
+}

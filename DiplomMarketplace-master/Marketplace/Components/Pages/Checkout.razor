@@ -1,0 +1,259 @@
+﻿@page "/checkout"
+@using Marketplace.Services
+@using Marketplace.Models
+@using Microsoft.EntityFrameworkCore
+@inject IProductService ProductService
+@inject IOrderService OrderService
+@inject IJSRuntime JSRuntime
+@inject NavigationManager NavigationManager
+@inject UserService UserService
+@inject AutoSystemForMarketplaceContext Context
+@rendermode InteractiveServer
+<link href="css/chk.css" rel="stylesheet" />
+
+<!-- Верхняя панель навигации -->
+<nav class="top-nav">
+    <div class="nav-container">
+        <div class="nav-brand">VALUED</div>
+        <ul class="nav-menu" style="margin-left: auto;">
+            <li><a href="/" class="nav-link">Главная</a></li>
+            <li><a href="/profile" class="nav-link">Профиль</a></li>
+            <li><a href="/cart" class="nav-link cart-link">Корзина</a></li>
+        </ul>
+    </div>
+</nav>
+
+<div class="checkout-container">
+    @if (!orderCompleted)
+    {
+        <h1>Оформление заказа</h1>
+
+        @if (selectedCartItems.Any())
+        {
+            <div class="checkout-content">
+                <div class="order-items">
+                    <h2>Ваш заказ</h2>
+                    @foreach (var item in selectedCartItems)
+                    {
+                        var product = products.FirstOrDefault(p => p.PresentCardId == item.PresentCardId);
+                        if (product != null)
+                        {
+                            <div class="order-item-card">
+                                <img src="@product.Images" class="product-image" alt="@product.Name" />
+                                <div class="product-info">
+                                    <h3 class="product-name">@product.Name</h3>
+                                    <p class="product-description">@product.Description</p>
+                                </div>
+                                <div class="quantity-price">
+                                    <span class="quantity">@item.Quantity шт.</span>
+                                    <span class="price">@((product.Price * item.Quantity).ToString("N2")) руб.</span>
+                                </div>
+                            </div>
+                        }
+                    }
+                </div>
+
+                <div class="order-summary">
+                    <div class="summary-card">
+                        <h3>Итог заказа</h3>
+                        <div class="summary-row">
+                            <span>Товары (@selectedCartItems.Sum(i => i.Quantity) шт.)</span>
+                            <span>@CalculateSubtotal().ToString("N2") руб.</span>
+                        </div>
+                        <div class="summary-row">
+                            <span>Доставка</span>
+                            <span>Бесплатно</span>
+                        </div>
+                        <div class="summary-row total">
+                            <span>Итого к оплате</span>
+                            <span>@CalculateSubtotal().ToString("N2") руб.</span>
+                        </div>
+
+                        <div class="delivery-info">
+                            <h4>Доставка</h4>
+                            <p>@deliveryDate</p>
+                        </div>
+
+                        <button class="place-order-btn" @onclick="PlaceOrder" disabled="@isProcessing">
+                            @if (isProcessing)
+                            {
+                                <span>Оформляем заказ...</span>
+                            }
+                            else
+                            {
+                                <span>Оформить заказ</span>
+                            }
+                        </button>
+                    </div>
+                </div>
+            </div>
+        }
+        else
+        {
+            <div class="empty-cart">
+                <h2>Корзина пуста</h2>
+                <p>Добавьте товары в корзину для оформления заказа</p>
+                <button class="return-home-btn" @onclick="ReturnToHome">
+                    Вернуться на главную
+                </button>
+            </div>
+        }
+    }
+    else
+    {
+        <div class="order-success">
+            <div class="success-icon">✓</div>
+            <h2>Заказ успешно оформлен!</h2>
+            <p>Номер вашего заказа: <strong>#@newOrderId</strong></p>
+            <p>Статус: <span class="status-new">Обрабатывается</span></p>
+            <p>Мы свяжемся с вами для подтверждения заказа.</p>
+            <button class="return-home-btn" @onclick="ReturnToHome">
+                Вернуться на главную
+            </button>
+        </div>
+    }
+</div>
+
+@code {
+    private List<CheckoutItem> selectedCartItems = new();
+    private List<PresentCard> products = new();
+    private string deliveryDate = "";
+    private bool orderCompleted = false;
+    private bool isProcessing = false;
+    private int newOrderId = 0;
+    private Random random = new();
+
+    [Parameter]
+    [SupplyParameterFromQuery]
+    public string selected { get; set; } = "";
+
+    protected override async System.Threading.Tasks.Task OnInitializedAsync()
+    {
+        await LoadProducts();
+        await LoadSelectedCartItems();
+        SetDeliveryDate();
+    }
+
+    private async System.Threading.Tasks.Task LoadProducts()
+    {
+        products = await ProductService.GetProductsAsync();
+    }
+
+    private async System.Threading.Tasks.Task LoadSelectedCartItems()
+    {
+        try
+        {
+            // Получаем все товары из корзины
+            var allCartItems = await ProductService.GetUserCartItemsAsync(UserService.currentUser?.Email ?? "");
+            
+            // Парсим выбранные ID товаров
+            var selectedProductIds = string.IsNullOrEmpty(selected)
+                ? new List<int>()
+                : selected.Split(',').Select(int.Parse).ToList();
+            
+            // Фильтруем только выбранные товары и берем их количество из корзины
+            selectedCartItems = allCartItems
+                .Where(c => selectedProductIds.Contains(c.PresentCardId))
+                .Select(c => new CheckoutItem
+                {
+                    PresentCardId = c.PresentCardId,
+                    Quantity = c.Quantity
+                })
+                .ToList();
+        }
+        catch (Exception ex)
+        {
+            Console.WriteLine($"Ошибка загрузки выбранных товаров: {ex.Message}");
+            selectedCartItems = new List<CheckoutItem>();
+        }
+    }
+
+    private void SetDeliveryDate()
+    {
+        var daysToAdd = random.Next(1, 3);
+        var delivery = DateTime.Now.AddDays(daysToAdd);
+        deliveryDate = $"Доставим {delivery:dd.MM.yyyy}";
+    }
+
+    private decimal CalculateSubtotal()
+    {
+        decimal total = 0;
+        foreach (var item in selectedCartItems)
+        {
+            var product = products.FirstOrDefault(p => p.PresentCardId == item.PresentCardId);
+            if (product != null)
+            {
+                total += product.Price * item.Quantity;
+            }
+        }
+        return total;
+    }
+
+    private async System.Threading.Tasks.Task PlaceOrder()
+    {
+        if (!selectedCartItems.Any())
+        {
+            return;
+        }
+
+        isProcessing = true;
+        StateHasChanged();
+
+        try
+        {
+            // Преобразуем в CartItem для совместимости с существующим методом
+            var cartItemsForOrder = selectedCartItems.Select(c => new CartItem
+            {
+                PresentCardId = c.PresentCardId,
+                Quantity = c.Quantity
+            }).ToList();
+
+            var orderId = await OrderService.CreateOrderAsync(
+                UserService.currentUser.Email,
+                cartItemsForOrder,
+                CalculateSubtotal()
+            );
+
+            if (orderId > 0)
+            {
+                newOrderId = orderId;
+
+                // Удаляем только выбранные товары из корзины
+                var allCartItems = await ProductService.GetUserCartItemsAsync(UserService.currentUser.Email);
+                var itemsToDelete = allCartItems.Where(c => selectedCartItems.Select(sc => sc.PresentCardId).Contains(c.PresentCardId));
+                
+                foreach (var item in itemsToDelete)
+                {
+                    await ProductService.RemoveFromCartAsync(item.CartItemId);
+                }
+
+                orderCompleted = true;
+            }
+            else
+            {
+                await JSRuntime.InvokeVoidAsync("alert", "Ошибка создания заказа");
+            }
+        }
+        catch (Exception ex)
+        {
+            await JSRuntime.InvokeVoidAsync("alert", $"Ошибка оформления заказа: {ex.Message}");
+        }
+        finally
+        {
+            isProcessing = false;
+            StateHasChanged();
+        }
+    }
+
+    private void ReturnToHome()
+    {
+        NavigationManager.NavigateTo("/");
+    }
+
+    // Класс для выбранных товаров
+    public class CheckoutItem
+    {
+        public int PresentCardId { get; set; }
+        public int Quantity { get; set; }
+    }
+}

@@ -1,0 +1,682 @@
+﻿@page "/products"
+@inject IJSRuntime JSRuntime
+@inject NavigationManager NavigationManager
+@using AutomathetionService.Services
+@using SystemToMarketplace.Models
+@using Microsoft.EntityFrameworkCore
+@inject AuthService AuthService
+@inject AutoSystemForMarketplaceContext Context
+@rendermode InteractiveServer
+<link href="css/products.css?v=@(DateTime.Now.Ticks)" rel="stylesheet" />
+
+<nav class="top-nav">
+    <div class="nav-container">
+        <div class="nav-brand">REIGN</div>
+        <ul class="nav-menu" style="margin-left: auto;">
+            <li><a href="/sellerHome" class="nav-link">Аналитика</a></li>
+            <li><a href="/products" class="nav-link active">Товары</a></li>
+            <li><a href="/orders" class="nav-link">Заказы</a></li>
+            <li><a href="/taskSeller" class="nav-link">Задачи</a></li>
+            <li><a href="#" class="nav-link" @onclick="Logout">Выйти</a></li>
+        </ul>
+    </div>
+</nav>
+
+@if (isInitialized)
+{
+    <div class="products-container">
+        <div class="products-header">
+            <h1>Мои товары (@products.Count)</h1>
+            <button class="btn btn-primary" @onclick="ShowAddProductModal">+ Добавить товар</button>
+        </div>
+
+        @if (products.Any())
+        {
+            <div class="products-grid">
+                @foreach (var product in products)
+                {
+                    <div class="product-card" @onclick="() => ShowEditProductModal(product)">
+                        <div class="product-image">
+                            <img src="@(string.IsNullOrEmpty(product.Images) ? "/images/tovar.jpg" : product.Images)" alt="@product.Name" onerror="this.src='/images/tovar.jpg'" />
+                        </div>
+                        <div class="product-info">
+                            <h3 class="product-name">@product.Name</h3>
+                            <p class="product-price">@(product.ProductPrices?.FirstOrDefault()?.Price.ToString("N0") ?? "0") ₽</p>
+                            <p class="product-stock">В наличии: @(product.ProductPlaces?.Sum(p => p.Quantity) ?? 0) шт.</p>
+                        </div>
+                    </div>
+                }
+            </div>
+        }
+        else
+        {
+            <div class="empty-state">
+                <p>У вас пока нет товаров</p>
+                <button class="btn btn-primary" @onclick="ShowAddProductModal">Добавить первый товар</button>
+            </div>
+        }
+    </div>
+
+    <!-- Модальное окно добавления/редактирования товара -->
+    @if (showProductModal)
+    {
+        <div class="modal-overlay" @onclick="CloseProductModal">
+            <div class="modal-content product-modal" @onclick:stopPropagation>
+                <div class="modal-header">
+                    <h3>@(editingProduct == null ? "Добавить товар" : "Редактировать товар")</h3>
+                    <button class="modal-close" @onclick="CloseProductModal">×</button>
+                </div>
+
+                <div class="modal-body">
+                    @if (isLoading)
+                    {
+                        <div class="loading-overlay">
+                            <div class="loading-message">Сохранение...</div>
+                        </div>
+                    }
+
+                    <div class="form-group">
+                        <label>Название товара *</label>
+                        <input type="text" @bind="productName" class="form-input" placeholder="Введите название товара" />
+                    </div>
+
+                    <div class="form-group">
+                        <label>Описание товара *</label>
+                        <textarea @bind="productDescription" class="form-textarea" rows="3" placeholder="Опишите товар"></textarea>
+                    </div>
+
+                    <div class="form-group">
+                        <label>Категория *</label>
+                        <select @bind="selectedCategoryId" class="form-input" @bind:after="OnCategoryChanged">
+                            <option value="">-- Выберите категорию --</option>
+                            @foreach (var category in categories)
+                            {
+                                <option value="@category.CategoryId">@category.Name</option>
+                            }
+                        </select>
+                    </div>
+
+                    <!-- Динамические поля характеристик -->
+                    @if (selectedCategoryId.HasValue && categoryAttributes.Any())
+                    {
+                        <div class="attributes-section">
+                            <h4>Характеристики товара</h4>
+                            @foreach (var attr in categoryAttributes)
+                            {
+                                <div class="form-group">
+                                    <label>@attr.Attribute.NameAttribute @(!string.IsNullOrEmpty(attr.Attribute.Unit) ? $"({attr.Attribute.Unit})" : "")</label>
+                                    
+                                    @if (attr.Attribute.DataType == "number")
+                                    {
+                                        <input type="number" 
+                                               @bind="attributeValuesMap[attr.AttributeCategoryId]" 
+                                               class="form-input" 
+                                               placeholder="Введите значение" />
+                                    }
+                                    else if (attr.Attribute.DataType == "boolean")
+                                    {
+                                        <select @bind="attributeValuesMap[attr.AttributeCategoryId]" class="form-input">
+                                            <option value="">-- Выберите --</option>
+                                            <option value="true">Да</option>
+                                            <option value="false">Нет</option>
+                                        </select>
+                                    }
+                                    else
+                                    {
+                                        <input type="text" 
+                                               @bind="attributeValuesMap[attr.AttributeCategoryId]" 
+                                               class="form-input" 
+                                               placeholder="Введите значение" />
+                                    }
+                                </div>
+                            }
+                        </div>
+                    }
+
+                    <div class="form-group">
+                        <label>Цена *</label>
+                        <input type="number" @bind="productPrice" class="form-input" placeholder="0" min="0" step="0.01" />
+                    </div>
+
+                    <div class="form-group">
+                        <label>Количество на складе *</label>
+                        <input type="number" @bind="productQuantity" class="form-input" placeholder="0" min="0" />
+                    </div>
+
+                    <div class="form-group">
+                        <label>Фото товара</label>
+                        <div class="image-upload">
+                            <InputFile accept="image/*" OnChange="HandleImageUpload" />
+                            <div class="upload-area" @onclick="TriggerFileInput">
+                                @if (!string.IsNullOrEmpty(productImageUrl) && productImageUrl != "/images/tovar.jpg")
+                                {
+                                    <img src="@productImageUrl" alt="Предпросмотр" class="image-preview" />
+                                }
+                                else
+                                {
+                                    <div class="upload-placeholder">
+                                        <span>📷</span>
+                                        <p>Нажмите для загрузки фото</p>
+                                    </div>
+                                }
+                            </div>
+                            @if (!string.IsNullOrEmpty(uploadError))
+                            {
+                                <div class="upload-error">@uploadError</div>
+                            }
+                        </div>
+                    </div>
+                </div>
+
+                <div class="modal-actions">
+                    <button class="btn btn-primary" @onclick="SaveProduct" disabled="@(isLoading || !CanSaveProduct)">
+                        @(editingProduct == null ? "Добавить товар" : "Сохранить изменения")
+                    </button>
+                    <button class="btn btn-secondary" @onclick="CloseProductModal" disabled="@isLoading">Отмена</button>
+                    @if (editingProduct != null)
+                    {
+                        <button class="btn btn-danger" @onclick="DeleteProduct" disabled="@isLoading">Удалить товар</button>
+                    }
+                </div>
+            </div>
+        </div>
+    }
+
+    <!-- Модальное окно уведомлений -->
+    @if (showNotification)
+    {
+        <div class="modal-overlay" @onclick="CloseNotification">
+            <div class="modal-content notification-modal" @onclick:stopPropagation>
+                <div class="modal-header">
+                    <h3>@notificationTitle</h3>
+                    <button class="modal-close" @onclick="CloseNotification">×</button>
+                </div>
+                <div class="modal-body">
+                    <p>@notificationMessage</p>
+                    <button class="btn btn-primary" @onclick="CloseNotification">OK</button>
+                </div>
+            </div>
+        </div>
+    }
+}
+else
+{
+    <div class="products-container">
+        <div class="products-header">
+            <h1>Загрузка...</h1>
+        </div>
+    </div>
+}
+
+@code {
+    private List<PresentCard> products = new();
+    private List<Category> categories = new();
+    private List<ProductAttributeCategory> categoryAttributes = new();
+    private Dictionary<int, string> attributeValuesMap = new();
+    
+    private bool showProductModal = false;
+    private PresentCard? editingProduct = null;
+    private string productName = "";
+    private string productDescription = "";
+    private decimal productPrice = 0;
+    private int productQuantity = 0;
+    private string productImageUrl = "/images/tovar.jpg";
+    private int? selectedCategoryId = null;
+    private bool isLoading = false;
+    private string uploadError = "";
+    private bool isInitialized = false;
+    private int currentSellerId = 0;
+
+    private bool showNotification = false;
+    private string notificationTitle = "";
+    private string notificationMessage = "";
+
+    protected override async System.Threading.Tasks.Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (firstRender)
+        {
+            await CheckAuthentication();
+            if (isInitialized)
+            {
+                await LoadCategories();
+                await LoadProducts();
+            }
+        }
+    }
+
+    private async System.Threading.Tasks.Task CheckAuthentication()
+    {
+        try
+        {
+            var isAuthenticated = await JSRuntime.InvokeAsync<string>("localStorage.getItem", "isAuthenticated");
+            if (isAuthenticated != "true")
+            {
+                NavigationManager.NavigateTo("/");
+                return;
+            }
+
+            var userRole = await JSRuntime.InvokeAsync<string>("localStorage.getItem", "userRole");
+            if (userRole != "seller")
+            {
+                NavigationManager.NavigateTo("/");
+                return;
+            }
+
+            var userId = await JSRuntime.InvokeAsync<string>("localStorage.getItem", "userId");
+            if (!string.IsNullOrEmpty(userId))
+            {
+                currentSellerId = int.Parse(userId);
+            }
+
+            isInitialized = true;
+            StateHasChanged();
+        }
+        catch (Exception ex)
+        {
+            Console.WriteLine($"Authentication error: {ex.Message}");
+        }
+    }
+
+    private async System.Threading.Tasks.Task LoadCategories()
+    {
+        try
+        {
+            categories = await Context.Categories.ToListAsync();
+        }
+        catch (Exception ex)
+        {
+            Console.WriteLine($"Ошибка загрузки категорий: {ex.Message}");
+        }
+    }
+
+    private async System.Threading.Tasks.Task LoadProducts()
+    {
+        try
+        {
+            products = await Context.PresentCards
+                .Include(p => p.ProductPrices)
+                .Include(p => p.ProductPlaces)
+                .Include(p => p.ProductAttributeValues)
+                    .ThenInclude(pav => pav.AttributeCategory)
+                        .ThenInclude(pac => pac.Category)
+                .Include(p => p.ProductAttributeValues)
+                    .ThenInclude(pav => pav.AttributeCategory)
+                        .ThenInclude(pac => pac.Attribute)
+                .Where(p => p.SellerId == currentSellerId)
+                .OrderByDescending(p => p.CreatedAt)
+                .ToListAsync();
+
+            StateHasChanged();
+        }
+        catch (Exception ex)
+        {
+            Console.WriteLine($"Ошибка загрузки товаров: {ex.Message}");
+            ShowNotification("Ошибка", "Не удалось загрузить товары");
+        }
+    }
+
+    private async System.Threading.Tasks.Task OnCategoryChanged()
+    {
+        if (selectedCategoryId.HasValue)
+        {
+            await LoadCategoryAttributes(selectedCategoryId.Value);
+        }
+        else
+        {
+            categoryAttributes.Clear();
+            attributeValuesMap.Clear();
+        }
+    }
+
+    private async System.Threading.Tasks.Task LoadCategoryAttributes(int categoryId)
+    {
+        try
+        {
+            categoryAttributes = await Context.ProductAttributeCategories
+                .Include(pac => pac.Attribute)
+                .Where(pac => pac.CategoryId == categoryId)
+                .ToListAsync();
+
+            attributeValuesMap.Clear();
+            foreach (var attr in categoryAttributes)
+            {
+                attributeValuesMap[attr.AttributeCategoryId] = "";
+            }
+        }
+        catch (Exception ex)
+        {
+            Console.WriteLine($"Ошибка загрузки атрибутов: {ex.Message}");
+        }
+    }
+
+    private void ShowAddProductModal()
+    {
+        editingProduct = null;
+        ResetForm();
+        showProductModal = true;
+        StateHasChanged();
+    }
+
+    private async void ShowEditProductModal(PresentCard product)
+    {
+        editingProduct = product;
+        productName = product.Name;
+        productDescription = product.Description ?? "";
+        productPrice = product.ProductPrices?.FirstOrDefault()?.Price ?? 0;
+        productQuantity = product.ProductPlaces?.FirstOrDefault()?.Quantity ?? 0;
+        productImageUrl = string.IsNullOrEmpty(product.Images) ? "/images/tovar.jpg" : product.Images;
+        
+        // Получаем категорию из существующих характеристик
+        var existingAttribute = product.ProductAttributeValues?.FirstOrDefault();
+        if (existingAttribute != null && existingAttribute.AttributeCategory != null)
+        {
+            selectedCategoryId = existingAttribute.AttributeCategory.CategoryId;
+            if (selectedCategoryId.HasValue)
+            {
+                await LoadCategoryAttributes(selectedCategoryId.Value);
+                
+                // Загружаем существующие значения характеристик
+                foreach (var attrValue in product.ProductAttributeValues)
+                {
+                    if (attributeValuesMap.ContainsKey(attrValue.AttributeCategoryId))
+                    {
+                        attributeValuesMap[attrValue.AttributeCategoryId] = attrValue.Value;
+                    }
+                }
+            }
+        }
+        
+        showProductModal = true;
+        StateHasChanged();
+    }
+
+    private void CloseProductModal()
+    {
+        showProductModal = false;
+        editingProduct = null;
+        ResetForm();
+        StateHasChanged();
+    }
+
+    private void ResetForm()
+    {
+        productName = "";
+        productDescription = "";
+        productPrice = 0;
+        productQuantity = 0;
+        productImageUrl = "/images/tovar.jpg";
+        selectedCategoryId = null;
+        categoryAttributes.Clear();
+        attributeValuesMap.Clear();
+        uploadError = "";
+    }
+
+    private bool CanSaveProduct => !string.IsNullOrEmpty(productName) &&
+                                   !string.IsNullOrEmpty(productDescription) &&
+                                   productPrice > 0 &&
+                                   selectedCategoryId.HasValue;
+
+    private async System.Threading.Tasks.Task SaveProduct()
+    {
+        if (!CanSaveProduct)
+        {
+            ShowNotification("Ошибка", "Заполните все обязательные поля");
+            return;
+        }
+
+        isLoading = true;
+        StateHasChanged();
+
+        try
+        {
+            if (editingProduct == null)
+            {
+                // Добавление нового товара
+                var newProduct = new PresentCard
+                {
+                    SellerId = currentSellerId,
+                    Name = productName,
+                    Description = productDescription,
+                    Images = productImageUrl,
+                    CreatedAt = DateTime.Now,
+                    IsAvailable = true
+                };
+
+                await Context.PresentCards.AddAsync(newProduct);
+                await Context.SaveChangesAsync();
+
+                // Добавляем цену
+                var productPriceEntity = new ProductPrice
+                {
+                    PresentCardId = newProduct.PresentCardId,
+                    Price = productPrice
+                };
+                await Context.ProductPrices.AddAsync(productPriceEntity);
+
+                // Добавляем на склад
+                var productPlace = new ProductPlace
+                {
+                    PresentCardId = newProduct.PresentCardId,
+                    Quantity = productQuantity,
+                    IdWarehouse = 1
+                };
+                await Context.ProductPlaces.AddAsync(productPlace);
+
+                // Добавляем характеристики
+                foreach (var attr in categoryAttributes)
+                {
+                    if (attributeValuesMap.TryGetValue(attr.AttributeCategoryId, out string? value) && !string.IsNullOrEmpty(value))
+                    {
+                        var attributeValue = new ProductAttributeValue
+                        {
+                            PresentCardId = newProduct.PresentCardId,
+                            AttributeCategoryId = attr.AttributeCategoryId,
+                            Value = value
+                        };
+                        await Context.ProductAttributeValues.AddAsync(attributeValue);
+                    }
+                }
+
+                await Context.SaveChangesAsync();
+                ShowNotification("Успешно", "Товар добавлен");
+            }
+            else
+            {
+                // Редактирование товара
+                editingProduct.Name = productName;
+                editingProduct.Description = productDescription;
+                editingProduct.Images = productImageUrl;
+                editingProduct.IsAvailable = true;
+
+                Context.PresentCards.Update(editingProduct);
+
+                // Обновляем цену
+                var existingPrice = await Context.ProductPrices
+                    .FirstOrDefaultAsync(p => p.PresentCardId == editingProduct.PresentCardId);
+                if (existingPrice != null)
+                {
+                    existingPrice.Price = productPrice;
+                    Context.ProductPrices.Update(existingPrice);
+                }
+
+                // Обновляем количество на складе
+                var existingPlace = await Context.ProductPlaces
+                    .FirstOrDefaultAsync(p => p.PresentCardId == editingProduct.PresentCardId);
+                if (existingPlace != null)
+                {
+                    existingPlace.Quantity = productQuantity;
+                    Context.ProductPlaces.Update(existingPlace);
+                }
+
+                // Обновляем характеристики (удаляем старые и добавляем новые)
+                var existingAttributes = await Context.ProductAttributeValues
+                    .Where(pav => pav.PresentCardId == editingProduct.PresentCardId)
+                    .ToListAsync();
+                
+                Context.ProductAttributeValues.RemoveRange(existingAttributes);
+                
+                foreach (var attr in categoryAttributes)
+                {
+                    if (attributeValuesMap.TryGetValue(attr.AttributeCategoryId, out string? value) && !string.IsNullOrEmpty(value))
+                    {
+                        var attributeValue = new ProductAttributeValue
+                        {
+                            PresentCardId = editingProduct.PresentCardId,
+                            AttributeCategoryId = attr.AttributeCategoryId,
+                            Value = value
+                        };
+                        await Context.ProductAttributeValues.AddAsync(attributeValue);
+                    }
+                }
+
+                await Context.SaveChangesAsync();
+                ShowNotification("Успешно", "Товар обновлен");
+            }
+
+            await LoadProducts();
+            CloseProductModal();
+        }
+        catch (Exception ex)
+        {
+            Console.WriteLine($"Ошибка сохранения товара: {ex.Message}");
+            ShowNotification("Ошибка", $"Не удалось сохранить товар: {ex.Message}");
+        }
+        finally
+        {
+            isLoading = false;
+            StateHasChanged();
+        }
+    }
+
+    private async System.Threading.Tasks.Task DeleteProduct()
+    {
+        if (editingProduct == null) return;
+
+        var confirmed = await JSRuntime.InvokeAsync<bool>("confirm", $"Вы уверены, что хотите удалить товар \"{editingProduct.Name}\"?");
+        if (!confirmed) return;
+
+        isLoading = true;
+        StateHasChanged();
+
+        try
+        {
+            var prices = await Context.ProductPrices
+                .Where(p => p.PresentCardId == editingProduct.PresentCardId)
+                .ToListAsync();
+            Context.ProductPrices.RemoveRange(prices);
+
+            var places = await Context.ProductPlaces
+                .Where(p => p.PresentCardId == editingProduct.PresentCardId)
+                .ToListAsync();
+            Context.ProductPlaces.RemoveRange(places);
+
+            var attributes = await Context.ProductAttributeValues
+                .Where(p => p.PresentCardId == editingProduct.PresentCardId)
+                .ToListAsync();
+            Context.ProductAttributeValues.RemoveRange(attributes);
+
+            Context.PresentCards.Remove(editingProduct);
+            await Context.SaveChangesAsync();
+
+            ShowNotification("Успешно", "Товар удален");
+            await LoadProducts();
+            CloseProductModal();
+        }
+        catch (Exception ex)
+        {
+            Console.WriteLine($"Ошибка удаления товара: {ex.Message}");
+            ShowNotification("Ошибка", "Не удалось удалить товар");
+        }
+        finally
+        {
+            isLoading = false;
+            StateHasChanged();
+        }
+    }
+
+    
+
+    private async System.Threading.Tasks.Task TriggerFileInput()
+    {
+        try
+        {
+            // Находим кнопку выбора файла и вызываем click
+            await JSRuntime.InvokeVoidAsync("eval", "document.querySelector('input[type=\"file\"]').click()");
+        }
+        catch (Exception ex)
+        {
+            Console.WriteLine($"Ошибка при открытии диалога: {ex.Message}");
+        }
+    }
+
+    private async System.Threading.Tasks.Task HandleImageUpload(InputFileChangeEventArgs e)
+    {
+        try
+        {
+            var file = e.File;
+        
+            if (file == null)
+            {
+                uploadError = "Файл не выбран";
+                StateHasChanged();
+                return;
+            }
+
+            if (file.Size > 2 * 1024 * 1024)
+            {
+                uploadError = "Файл слишком большой. Максимальный размер: 2MB";
+                StateHasChanged();
+                return;
+            }
+
+            if (!file.ContentType.StartsWith("image/"))
+            {
+                uploadError = "Пожалуйста, выберите файл изображения";
+                StateHasChanged();
+                return;
+            }
+
+            // Читаем файл
+            using var stream = file.OpenReadStream(maxAllowedSize: 2 * 1024 * 1024);
+            using var memoryStream = new MemoryStream();
+            await stream.CopyToAsync(memoryStream);
+            var imageBytes = memoryStream.ToArray();
+        
+            productImageUrl = $"data:{file.ContentType};base64,{Convert.ToBase64String(imageBytes)}";
+            uploadError = "";
+        
+            StateHasChanged();
+        }
+        catch (Exception ex)
+        {
+            uploadError = $"Ошибка загрузки: {ex.Message}";
+            productImageUrl = "/images/tovar.jpg";
+            StateHasChanged();
+        }
+    }
+
+    private void ShowNotification(string title, string message)
+    {
+        notificationTitle = title;
+        notificationMessage = message;
+        showNotification = true;
+        StateHasChanged();
+    }
+
+    private void CloseNotification()
+    {
+        showNotification = false;
+        StateHasChanged();
+    }
+
+    private async System.Threading.Tasks.Task Logout()
+    {
+        AuthService.Logout();
+        await JSRuntime.InvokeVoidAsync("localStorage.removeItem", "userEmail");
+        await JSRuntime.InvokeVoidAsync("localStorage.removeItem", "userRole");
+        await JSRuntime.InvokeVoidAsync("localStorage.removeItem", "userName");
+        await JSRuntime.InvokeVoidAsync("localStorage.removeItem", "isAuthenticated");
+        await JSRuntime.InvokeVoidAsync("localStorage.removeItem", "userId");
+        NavigationManager.NavigateTo("/");
+    }
+}

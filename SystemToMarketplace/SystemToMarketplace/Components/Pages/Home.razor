@@ -1,0 +1,400 @@
+﻿@page "/"
+@using AutomathetionService.Services
+@using SystemToMarketplace.Models
+@inject IJSRuntime JSRuntime
+@inject NavigationManager NavigationManager
+@inject AuthService AuthService
+@rendermode InteractiveServer
+<link href="css/general.css?v=@(DateTime.Now.Ticks)" rel="stylesheet" />
+
+<!-- Верхняя панель навигации -->
+<nav class="top-nav">
+    <div class="nav-container">
+        <div class="nav-brand">REIGN</div>
+    </div>
+</nav>
+
+@if (!isLoading)
+{
+    <div class="auth-container">
+        <div class="auth-card">
+            <div class="auth-header">
+                <p>@(isLoginMode ? "Вход в аккаунт" : "Создание аккаунта")</p>
+            </div>
+
+            <div class="auth-body">
+                <div class="form-group">
+                    <input type="email" class="form-input" @bind="email" placeholder="Введите email" />
+                </div>
+                <div class="form-group">
+                    <input type="password" class="form-input" @bind="password" placeholder="Введите пароль" />
+                </div>
+                @if (!isLoginMode)
+                {
+                    <div class="form-group">
+                        <input type="password" class="form-input" @bind="confirmPassword" placeholder="Подтвердите пароль" />
+                    </div>
+                    <div class="form-group">
+                        <input type="text" class="form-input" @bind="firstName" placeholder="Имя" />
+                    </div>
+                    <div class="form-group">
+                        <input type="text" class="form-input" @bind="lastName" placeholder="Фамилия (необязательно)" />
+                    </div>
+                    <div class="form-group">
+                        <input type="tel" class="form-input" @bind="phone" placeholder="Телефон" />
+                    </div>
+                }
+
+                <button class="auth-btn" @onclick="HandleAuth" disabled="@isProcessing">
+                    @if (isProcessing)
+                    {
+                        <span>Обработка...</span>
+                    }
+                    else
+                    {
+                        @(isLoginMode ? "Войти" : "Зарегистрироваться")
+                    }
+                </button>
+
+                <div class="auth-links">
+                    @if (isLoginMode)
+                    {
+                        <span>Нет аккаунта? <a href="#" @onclick="ToggleMode" class="auth-link">Регистрация</a></span>
+                        <a href="#" @onclick="ShowForgotPassword" class="auth-link">Не могу войти</a>
+                    }
+                    else
+                    {
+                        <span>Уже есть аккаунт? <a href="#" @onclick="ToggleMode" class="auth-link">Войти</a></span>
+                    }
+                </div>
+            </div>
+        </div>
+    </div>
+}
+else
+{
+    <div class="auth-container">
+        <div class="auth-card">
+            <div class="auth-header">
+                <p>Загрузка...</p>
+            </div>
+        </div>
+    </div>
+}
+
+<!-- Модальное окно ошибки -->
+@if (showErrorModal)
+{
+    <div class="modal-overlay" @onclick="CloseErrorModal">
+        <div class="modal-content error-modal" @onclick:stopPropagation>
+            <div class="modal-header">
+                <h3>❌ @errorTitle</h3>
+                <button class="modal-close" @onclick="CloseErrorModal">×</button>
+            </div>
+            <div class="modal-body">
+                <p>@errorMessage</p>
+            </div>
+            <div class="modal-actions">
+                <button class="btn-primary" @onclick="CloseErrorModal">OK</button>
+            </div>
+        </div>
+    </div>
+}
+
+<!-- Модальное окно успеха -->
+@if (showSuccessModal)
+{
+    <div class="modal-overlay" @onclick="CloseSuccessModal">
+        <div class="modal-content success-modal" @onclick:stopPropagation>
+            <div class="modal-header">
+                <h3>✅ @successTitle</h3>
+                <button class="modal-close" @onclick="CloseSuccessModal">×</button>
+            </div>
+            <div class="modal-body">
+                <p>@successMessage</p>
+            </div>
+            <div class="modal-actions">
+                <button class="btn-primary" @onclick="CloseSuccessModal">OK</button>
+            </div>
+        </div>
+    </div>
+}
+
+@code {
+    private bool isLoginMode = true;
+    private string email = string.Empty;
+    private string password = string.Empty;
+    private string confirmPassword = string.Empty;
+    private string firstName = string.Empty;
+    private string lastName = string.Empty;
+    private string phone = string.Empty;
+    private bool isLoading = true;
+    private bool isProcessing = false;
+    
+    // Модальные окна
+    private bool showErrorModal = false;
+    private string errorTitle = "";
+    private string errorMessage = "";
+    
+    private bool showSuccessModal = false;
+    private string successTitle = "";
+    private string successMessage = "";
+
+    protected override async System.Threading.Tasks.Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (firstRender)
+        {
+            await CheckAuthentication();
+            isLoading = false;
+            StateHasChanged();
+        }
+    }
+
+    private async System.Threading.Tasks.Task CheckAuthentication()
+    {
+        try
+        {
+            var userRole = await JSRuntime.InvokeAsync<string>("localStorage.getItem", "userRole");
+            if (!string.IsNullOrEmpty(userRole))
+            {
+                NavigateToRolePage(userRole);
+            }
+        }
+        catch (Exception ex)
+        {
+            Console.WriteLine($"Error checking authentication: {ex.Message}");
+        }
+    }
+
+    private async System.Threading.Tasks.Task HandleAuth()
+    {
+        isProcessing = true;
+        StateHasChanged();
+
+        try
+        {
+            // Очистка email от пробелов
+            email = email?.Trim() ?? "";
+            password = password?.Trim() ?? "";
+            
+            // ============ ВАЛИДАЦИЯ ============
+            
+            // Проверка email
+            if (string.IsNullOrWhiteSpace(email))
+            {
+                ShowErrorModalMessage("Ошибка", "Введите email адрес");
+                isProcessing = false;
+                StateHasChanged();
+                return;
+            }
+            
+            if (!IsValidEmail(email))
+            {
+                ShowErrorModalMessage("Ошибка", "Введите корректный email адрес (пример: user@mail.ru)");
+                isProcessing = false;
+                StateHasChanged();
+                return;
+            }
+            
+            // Проверка пароля
+            if (string.IsNullOrWhiteSpace(password))
+            {
+                ShowErrorModalMessage("Ошибка", "Введите пароль");
+                isProcessing = false;
+                StateHasChanged();
+                return;
+            }
+            
+            if (password.Length < 6)
+            {
+                ShowErrorModalMessage("Ошибка", "Пароль должен содержать минимум 6 символов");
+                isProcessing = false;
+                StateHasChanged();
+                return;
+            }
+            
+            // Регистрация - дополнительные проверки
+            if (!isLoginMode)
+            {
+                if (password != confirmPassword)
+                {
+                    ShowErrorModalMessage("Ошибка", "Пароли не совпадают");
+                    isProcessing = false;
+                    StateHasChanged();
+                    return;
+                }
+                
+                if (string.IsNullOrWhiteSpace(firstName))
+                {
+                    ShowErrorModalMessage("Ошибка", "Введите имя");
+                    isProcessing = false;
+                    StateHasChanged();
+                    return;
+                }
+                
+                if (firstName.Length < 2)
+                {
+                    ShowErrorModalMessage("Ошибка", "Имя должно содержать минимум 2 символа");
+                    isProcessing = false;
+                    StateHasChanged();
+                    return;
+                }
+                
+                if (string.IsNullOrWhiteSpace(phone))
+                {
+                    ShowErrorModalMessage("Ошибка", "Введите номер телефона");
+                    isProcessing = false;
+                    StateHasChanged();
+                    return;
+                }
+                
+                // Простая проверка телефона (цифры и знаки)
+                var phoneDigits = new string(phone.Where(c => char.IsDigit(c)).ToArray());
+                if (phoneDigits.Length < 10)
+                {
+                    ShowErrorModalMessage("Ошибка", "Введите корректный номер телефона (минимум 10 цифр)");
+                    isProcessing = false;
+                    StateHasChanged();
+                    return;
+                }
+            }
+            
+            // ============ АВТОРИЗАЦИЯ ============
+            
+            AuthResult result;
+            
+            if (isLoginMode)
+            {
+                result = await AuthService.Login(email, password);
+            }
+            else
+            {
+                result = await AuthService.Register(email, password, firstName, lastName, phone);
+            }
+            
+            if (result.Success)
+            {
+                await JSRuntime.InvokeVoidAsync("localStorage.setItem", "userEmail", AuthService.CurrentUser.Email);
+                await JSRuntime.InvokeVoidAsync("localStorage.setItem", "userRole", AuthService.CurrentUser.Role);
+                await JSRuntime.InvokeVoidAsync("localStorage.setItem", "userName", AuthService.CurrentUser.Name);
+                await JSRuntime.InvokeVoidAsync("localStorage.setItem", "isAuthenticated", "true");
+                await JSRuntime.InvokeVoidAsync("localStorage.setItem", "userId", AuthService.CurrentUser.Id.ToString());
+                
+                ShowSuccessModalMessage("Успешно!", $"Добро пожаловать, {AuthService.CurrentUser.Name}!");
+                
+                await System.Threading.Tasks.Task.Delay(1500);
+                NavigateToRolePage(result.Role);
+            }
+            else
+            {
+                ShowErrorModalMessage("Ошибка авторизации", result.ErrorMessage);
+            }
+        }
+        catch (Exception ex)
+        {
+            Console.WriteLine($"Ошибка при авторизации: {ex.Message}");
+            ShowErrorModalMessage("Критическая ошибка", $"Произошла ошибка: {ex.Message}");
+        }
+        finally
+        {
+            isProcessing = false;
+            StateHasChanged();
+        }
+    }
+    
+    private bool IsValidEmail(string email)
+    {
+        if (string.IsNullOrWhiteSpace(email))
+            return false;
+        
+        try
+        {
+            // Простая проверка email
+            if (!email.Contains("@") || !email.Contains("."))
+                return false;
+            
+            var parts = email.Split('@');
+            if (parts.Length != 2)
+                return false;
+            
+            if (string.IsNullOrWhiteSpace(parts[0]) || string.IsNullOrWhiteSpace(parts[1]))
+                return false;
+            
+            if (!parts[1].Contains("."))
+                return false;
+            
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+    
+    private void NavigateToRolePage(string role)
+    {
+        switch (role)
+        {
+            case "administrator":
+                NavigationManager.NavigateTo("/admin");
+                break;
+            case "employee":
+                NavigationManager.NavigateTo("/taskList");
+                break;
+            case "seller":
+                NavigationManager.NavigateTo("/sellerHome");
+                break;
+            default:
+                NavigationManager.NavigateTo("/");
+                break;
+        }
+    }
+    
+    private void ShowErrorModalMessage(string title, string message)
+    {
+        errorTitle = title;
+        errorMessage = message;
+        showErrorModal = true;
+        StateHasChanged();
+    }
+    
+    private void CloseErrorModal()
+    {
+        showErrorModal = false;
+        errorTitle = "";
+        errorMessage = "";
+        StateHasChanged();
+    }
+    
+    private void ShowSuccessModalMessage(string title, string message)
+    {
+        successTitle = title;
+        successMessage = message;
+        showSuccessModal = true;
+        StateHasChanged();
+    }
+    
+    private void CloseSuccessModal()
+    {
+        showSuccessModal = false;
+        successTitle = "";
+        successMessage = "";
+        StateHasChanged();
+    }
+    
+    private void ToggleMode()
+    {
+        isLoginMode = !isLoginMode;
+        email = "";
+        password = "";
+        confirmPassword = "";
+        firstName = "";
+        lastName = "";
+        phone = "";
+    }
+    
+    private void ShowForgotPassword()
+    {
+        ShowErrorModalMessage("Восстановление пароля", "Функция будет доступна позже");
+    }
+}

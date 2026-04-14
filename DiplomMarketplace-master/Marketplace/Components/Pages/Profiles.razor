@@ -1,0 +1,722 @@
+﻿@page "/profile"
+@using Marketplace.Models
+@using Marketplace.Services
+@inject IOrderService OrderService
+@inject IProductService ProductService
+@inject UserService UserService
+@inject IJSRuntime JSRuntime
+@inject NavigationManager NavigationManager
+@rendermode InteractiveServer
+<link href="css/profil.css?v=1.0.5" rel="stylesheet" />
+
+<nav class="top-nav">
+    <div class="nav-container">
+        <div class="nav-brand">VALUED</div>
+        <div class="search-container" style="margin: auto">
+        </div>
+        <ul class="nav-menu" style="margin-left: auto;">
+            <li><a href="/" class="nav-link active">Главная</a></li>
+        </ul>
+    </div>
+</nav>
+
+@if (isLoading)
+{
+    <div class="loading">Загрузка истории заказов...</div>
+}
+else if (hasError)
+{
+    <div class="error">
+        <p>Ошибка при загрузке истории заказов</p>
+        <button @onclick="RetryLoading" class="retry-btn">Попробовать снова</button>
+    </div>
+}
+else
+{
+    <div class="profile-container">
+        <div class="profile-header">
+            <h1>Мой профиль</h1>
+            <div class="user-info">
+                <p><strong>Email:</strong> @(UserService.currentUser?.Email ?? "Не указан")</p>
+                <p><strong>Имя:</strong> @(UserService.currentUser?.FirstName ?? "") @(UserService.currentUser?.LastName ?? "")</p>
+                <p><strong>Телефон:</strong> @(UserService.currentUser?.Phone ?? "Не указан")</p>
+            </div>
+            <button class="logout-btn" @onclick="ShowLogoutConfirmation">Выйти из аккаунта</button>
+        </div>
+
+        <div class="orders-tabs">
+            <button class="tab-btn @(activeTab == "current" ? "active" : "")" @onclick='() => SwitchTab("current")'>
+                Текущие заказы (@currentOrders.Count)
+            </button>
+            <button class="tab-btn @(activeTab == "completed" ? "active" : "")" @onclick='() => SwitchTab("completed")'>
+                История заказов (@completedOrders.Count)
+            </button>
+        </div>
+
+        @if (activeTab == "current")
+        {
+            <div class="orders-grid">
+                @if (currentOrders.Any())
+                {
+                    @foreach (var order in currentOrders)
+                    {
+                        <div class="order-card">
+                            <div class="order-number">Заказ #@order.OrderId</div>
+                            <div class="order-date">@order.OrderDate.ToString("dd.MM.yyyy HH:mm")</div>
+                            @if (!CanCancelByTime(order.OrderDate))
+                            {
+                                <div class="time-warning">⏰ Время отмены истекло</div>
+                            }
+
+                            <div class="order-items">
+                                @if (order.Products.Any())
+                                {
+                                    @for (int i = 0; i < order.Products.Count; i++)
+                                    {
+                                        var product = order.Products[i];
+                                        var quantity = order.Quantities[i];
+                                        var price = product.Price;
+                                        var itemStatus = GetOrderItemStatus(order.OrderId, product.PresentCardId);
+                                        var isCancelled = itemStatus == "Отменен";
+                                        var displayStatus = GetItemDisplayStatus(order.OrderId, product.PresentCardId);
+                                        var canCancel = order.CanCancelItems.Count > i && order.CanCancelItems[i];
+                                        var canCancelByTime = CanCancelItemByTime(order.OrderDate, itemStatus);
+
+                                        <div class="order-item @(isCancelled ? "cancelled-item" : "")" @onclick="() => ShowItemHistory(order.OrderId, product.PresentCardId, product.Name)">
+                                            <div class="item-name @(isCancelled ? "cancelled-text" : "")">@product.Name</div>
+                                            <div class="item-quantity @(isCancelled ? "cancelled-text" : "")">@quantity шт.</div>
+                                            <div class="item-price @(isCancelled ? "cancelled-text" : "")">
+                                                @((price * quantity).ToString("N2")) руб.
+                                            </div>
+                                            <div class="item-status status-@GetStatusClass(displayStatus)">
+                                                @displayStatus
+                                            </div>
+                                            @if (!isCancelled && canCancel && canCancelByTime)
+                                            {
+                                                <button class="cancel-item-btn" @onclick='() => ShowCancelItemModal(order.OrderId, product.PresentCardId, product.Name)' @onclick:stopPropagation>
+                                                    Отменить товар
+                                                </button>
+                                            }
+                                            @if (isCancelled)
+                                            {
+                                                <div class="item-cancelled-badge">Отменен</div>
+                                            }
+                                        </div>
+                                    }
+                                }
+                                else
+                                {
+                                    <div class="order-item">
+                                        <div class="item-name">Нет данных о товарах</div>
+                                    </div>
+                                }
+                            </div>
+
+                            <div class="order-total">Итого: @order.TotalAmount.ToString("N2") руб.</div>
+
+                            <div class="order-actions">
+                                @if (CanCancelFullOrderWithTime(order.OrderId, currentOrders))
+                                {
+                                    <button class="cancel-btn" @onclick='() => CancelOrder(order.OrderId)'>Отменить заказ</button>
+                                }
+                            </div>
+                        </div>
+                    }
+                }
+                else
+                {
+                    <div class="empty-state">
+                        <p>У вас нет активных заказов</p>
+                        <button class="continue-shopping-btn" @onclick="ContinueShopping">Продолжить покупки</button>
+                    </div>
+                }
+            </div>
+        }
+        else
+        {
+            <div class="orders-grid">
+                @if (completedOrders.Any())
+                {
+                    @foreach (var order in completedOrders)
+                    {
+                        <div class="order-card">
+                            <div class="order-number">Заказ #@order.OrderId</div>
+                            <div class="order-date">@order.OrderDate.ToString("dd.MM.yyyy HH:mm")</div>
+
+                            <div class="order-items">
+                                @if (order.Products.Any())
+                                {
+                                    @for (int i = 0; i < order.Products.Count; i++)
+                                    {
+                                        var product = order.Products[i];
+                                        var quantity = order.Quantities[i];
+                                        var price = product.Price;
+                                        var itemStatus = GetOrderItemStatus(order.OrderId, product.PresentCardId);
+                                        var isCancelled = itemStatus == "Отменен";
+                                        var displayStatus = GetItemDisplayStatus(order.OrderId, product.PresentCardId);
+
+                                        <div class="order-item @(isCancelled ? "cancelled-item" : "")" @onclick="() => ShowItemHistory(order.OrderId, product.PresentCardId, product.Name)">
+                                            <div class="item-name @(isCancelled ? "cancelled-text" : "")">@product.Name</div>
+                                            <div class="item-quantity @(isCancelled ? "cancelled-text" : "")">@quantity шт.</div>
+                                            <div class="item-price @(isCancelled ? "cancelled-text" : "")">
+                                                @((price * quantity).ToString("N2")) руб.
+                                            </div>
+                                            <div class="item-status status-@GetStatusClass(displayStatus)">
+                                                @displayStatus
+                                            </div>
+                                            @if (isCancelled)
+                                            {
+                                                <div class="item-cancelled-badge">Отменен</div>
+                                            }
+                                        </div>
+                                    }
+                                }
+                                else
+                                {
+                                    <div class="order-item">
+                                        <div class="item-name">Нет данных о товарах</div>
+                                    </div>
+                                }
+                            </div>
+
+                            <div class="order-total">Итого: @order.TotalAmount.ToString("N2") руб.</div>
+
+                            <div class="order-actions">
+                                @if (order.Status == "Доставлен" || order.Status == "Завершен")
+                                {
+                                    <button class="review-btn" @onclick='() => WriteReview(order.OrderId)'>Оставить отзыв</button>
+                                }
+                                @if (order.Status == "Доставлен")
+                                {
+                                    <button class="repeat-order-btn" @onclick='() => RepeatOrder(order.OrderId)'>Повторить заказ</button>
+                                }
+                            </div>
+                        </div>
+                    }
+                }
+                else
+                {
+                    <div class="empty-state">
+                        <p>У вас пока нет завершенных заказов</p>
+                        <button class="continue-shopping-btn" @onclick="ContinueShopping">Продолжить покупки</button>
+                    </div>
+                }
+            </div>
+        }
+    </div>
+}
+
+<!-- Модальное окно истории статусов КОНКРЕТНОГО ТОВАРА -->
+@if (showItemHistoryModal)
+{
+    <div class="modal-overlay" @onclick="CloseItemHistoryModal">
+        <div class="modal-content history-modal" @onclick:stopPropagation>
+            <div class="modal-header">
+                <h3>📜 История статусов: @selectedItemName</h3>
+                <button class="modal-close" @onclick="CloseItemHistoryModal">×</button>
+            </div>
+            <div class="modal-body">
+                @if (itemStatusHistory != null && itemStatusHistory.Any())
+                {
+                    <div class="timeline">
+                        @foreach (var status in itemStatusHistory.OrderBy(s => s.DataEdit))
+                        {
+                            <div class="timeline-item">
+                                <div class="timeline-icon status-@GetStatusClass(status.StatusName)"></div>
+                                <div class="timeline-content">
+                                    <div class="timeline-status status-@GetStatusClass(status.StatusName)">
+                                        @status.StatusName
+                                    </div>
+                                    <div class="timeline-date">
+                                        @status.DataEdit?.ToString("dd.MM.yyyy HH:mm:ss")
+                                    </div>
+                                    @if (!string.IsNullOrEmpty(status.Comment))
+                                    {
+                                        <div class="timeline-comment">
+                                            Причина: @status.Comment
+                                        </div>
+                                    }
+                                </div>
+                            </div>
+                        }
+                    </div>
+                }
+                else
+                {
+                    <div class="empty-history">
+                        <p>📭 История статусов отсутствует</p>
+                    </div>
+                }
+            </div>
+        </div>
+    </div>
+}
+
+<!-- Модальное окно подтверждения отмены заказа -->
+@if (showCancelConfirmation)
+{
+    <div class="modal-overlay" @onclick="CloseCancelConfirmation">
+        <div class="modal-content confirmation-modal" @onclick:stopPropagation>
+            <div class="modal-header">
+                <h3>❓ Подтверждение отмены</h3>
+                <button class="modal-close" @onclick="CloseCancelConfirmation">×</button>
+            </div>
+            <div class="modal-body">
+                <p>Вы уверены, что хотите отменить заказ #@orderToCancel?</p>
+                <p class="warning-text">Отменить заказ можно только в течение 30 минут после оформления.</p>
+                <div class="confirmation-buttons">
+                    <button class="btn-cancel-secondary" @onclick="CloseCancelConfirmation">Нет, оставить</button>
+                    <button class="btn-confirm-danger" @onclick="ConfirmCancelOrder">Да, отменить</button>
+                </div>
+            </div>
+        </div>
+    </div>
+}
+
+<!-- Модальное окно подтверждения отмены товара -->
+@if (showCancelItemModal)
+{
+    <div class="modal-overlay" @onclick="CloseCancelItemModal">
+        <div class="modal-content confirmation-modal" @onclick:stopPropagation>
+            <div class="modal-header">
+                <h3>❓ Отмена товара</h3>
+                <button class="modal-close" @onclick="CloseCancelItemModal">×</button>
+            </div>
+            <div class="modal-body">
+                <p>Вы уверены, что хотите отменить товар <strong>"@cancelItemProductName"</strong>?</p>
+                <p class="warning-text">Отменить товар можно только в течение 30 минут после оформления заказа.</p>
+            </div>
+            <div class="modal-actions">
+                <button class="btn-confirm-danger" @onclick="ConfirmCancelOrderItem">Да, отменить</button>
+                <button class="btn-secondary" @onclick="CloseCancelItemModal">Отмена</button>
+            </div>
+        </div>
+    </div>
+}
+
+<!-- Модальное окно уведомлений -->
+@if (showNotificationModal)
+{
+    <div class="modal-overlay" @onclick="CloseNotificationModal">
+        <div class="modal-content notification-modal" @onclick:stopPropagation>
+            <div class="modal-header">
+                <h3>@notificationTitle</h3>
+                <button class="modal-close" @onclick="CloseNotificationModal">×</button>
+            </div>
+            <div class="modal-body">
+                <p>@notificationMessage</p>
+                <button class="notification-btn" @onclick="CloseNotificationModal">OK</button>
+            </div>
+        </div>
+    </div>
+}
+
+<!-- Модальное окно подтверждения выхода -->
+@if (showLogoutConfirmation)
+{
+    <div class="modal-overlay" @onclick="CloseLogoutConfirmation">
+        <div class="modal-content confirmation-modal" @onclick:stopPropagation>
+            <div class="modal-header">
+                <h3>🔓 Подтверждение выхода</h3>
+                <button class="modal-close" @onclick="CloseLogoutConfirmation">×</button>
+            </div>
+            <div class="modal-body">
+                <p>Вы уверены, что хотите выйти из аккаунта?</p>
+                <div class="confirmation-buttons">
+                    <button class="btn-cancel-secondary" @onclick="CloseLogoutConfirmation">Остаться</button>
+                    <button class="btn-confirm-danger" @onclick="ConfirmLogout">Выйти</button>
+                </div>
+            </div>
+        </div>
+    </div>
+}
+
+@code {
+    private List<OrderWithStatus> currentOrders = new();
+    private List<OrderWithStatus> completedOrders = new();
+    private bool isLoading = true;
+    private bool hasError = false;
+    private string activeTab = "current";
+
+    // Переменные для модального окна истории КОНКРЕТНОГО ТОВАРА
+    private bool showItemHistoryModal = false;
+    private string selectedItemName = "";
+    private List<OrderStatusHistory> itemStatusHistory = new();
+
+    // Переменные для модального окна подтверждения отмены заказа
+    private bool showCancelConfirmation = false;
+    private int orderToCancel = 0;
+
+    // Переменные для модального окна отмены товара
+    private bool showCancelItemModal = false;
+    private int cancelOrderId = 0;
+    private int cancelProductId = 0;
+    private string cancelItemProductName = "";
+
+    // Переменные для модального окна уведомлений
+    private bool showNotificationModal = false;
+    private string notificationTitle = string.Empty;
+    private string notificationMessage = string.Empty;
+
+    // Словарь для хранения статусов товаров в заказе
+    private Dictionary<(int orderId, int productId), string> orderItemStatuses = new();
+
+    protected override async System.Threading.Tasks.Task OnInitializedAsync()
+    {
+        await LoadAllData();
+    }
+
+    private async System.Threading.Tasks.Task LoadAllData()
+    {
+        try
+        {
+            isLoading = true;
+            hasError = false;
+            StateHasChanged();
+
+            if (UserService.currentUser == null || string.IsNullOrEmpty(UserService.currentUser.Email))
+            {
+                NavigationManager.NavigateTo("/");
+                return;
+            }
+
+            // Сначала исправляем все суммы заказов пользователя
+            var allUserOrders = await OrderService.GetUserOrderIdsAsync(UserService.currentUser.Email);
+            foreach (var orderId in allUserOrders)
+            {
+                await OrderService.RecalculateAndFixOrderTotalAsync(orderId);
+            }
+
+            currentOrders = await OrderService.GetCurrentOrdersAsync(UserService.currentUser.Email);
+            completedOrders = await OrderService.GetCompletedOrdersAsync(UserService.currentUser.Email);
+
+            await LoadOrderItemStatuses();
+        }
+        catch (Exception ex)
+        {
+            hasError = true;
+            Console.WriteLine($"Ошибка загрузки: {ex.Message}");
+        }
+        finally
+        {
+            isLoading = false;
+            StateHasChanged();
+        }
+    }
+
+    private async System.Threading.Tasks.Task LoadOrderItemStatuses()
+    {
+        var allOrders = currentOrders.Concat(completedOrders).ToList();
+
+        foreach (var order in allOrders)
+        {
+            foreach (var product in order.Products)
+            {
+                var status = await OrderService.GetOrderItemStatusAsync(order.OrderId, product.PresentCardId);
+                orderItemStatuses[(order.OrderId, product.PresentCardId)] = status;
+            }
+        }
+    }
+
+    private string GetOrderItemStatus(int orderId, int productId)
+    {
+        if (orderItemStatuses.TryGetValue((orderId, productId), out var status))
+        {
+            return status;
+        }
+        return string.Empty;
+    }
+
+    private string GetItemDisplayStatus(int orderId, int productId)
+    {
+        var status = GetOrderItemStatus(orderId, productId);
+        if (string.IsNullOrEmpty(status))
+            return "Оформлен";
+        return status;
+    }
+
+    // Проверка, прошло ли 30 минут с момента создания заказа
+    private bool CanCancelByTime(DateTime orderDate)
+    {
+        var minutesPassed = (DateTime.Now - orderDate).TotalMinutes;
+        return minutesPassed <= 30;
+    }
+
+    // Проверка, можно ли отменить товар по времени и статусу
+    private bool CanCancelItemByTime(DateTime orderDate, string itemStatus)
+    {
+        if (!CanCancelByTime(orderDate)) return false;
+        return string.IsNullOrEmpty(itemStatus) || itemStatus == "Оформлен" || itemStatus == "Создан";
+    }
+
+    // Проверка, можно ли отменить весь заказ (по времени и статусам товаров)
+    private bool CanCancelFullOrderWithTime(int orderId, List<OrderWithStatus> ordersList)
+    {
+        var order = ordersList.FirstOrDefault(o => o.OrderId == orderId);
+        if (order == null) return false;
+
+        // Проверяем время
+        if (!CanCancelByTime(order.OrderDate)) return false;
+
+        // Проверяем статусы товаров
+        for (int i = 0; i < order.Products.Count; i++)
+        {
+            var product = order.Products[i];
+            var itemStatus = GetOrderItemStatus(order.OrderId, product.PresentCardId);
+
+            if (!string.IsNullOrEmpty(itemStatus) && itemStatus != "Оформлен" && itemStatus != "Создан")
+            {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private async System.Threading.Tasks.Task ShowItemHistory(int orderId, int productId, string productName)
+    {
+        selectedItemName = productName;
+
+        try
+        {
+            itemStatusHistory = await OrderService.GetOrderItemStatusHistoryAsync(orderId, productId);
+            showItemHistoryModal = true;
+            StateHasChanged();
+        }
+        catch (Exception ex)
+        {
+            Console.WriteLine($"Ошибка загрузки истории: {ex.Message}");
+            ShowNotification("❌ Ошибка", "Не удалось загрузить историю статусов");
+        }
+    }
+
+    private void CloseItemHistoryModal()
+    {
+        showItemHistoryModal = false;
+        selectedItemName = "";
+        itemStatusHistory = new List<OrderStatusHistory>();
+        StateHasChanged();
+    }
+
+    private void ShowCancelItemModal(int orderId, int productId, string productName)
+    {
+        cancelOrderId = orderId;
+        cancelProductId = productId;
+        cancelItemProductName = productName;
+        showCancelItemModal = true;
+        StateHasChanged();
+    }
+
+    private void CloseCancelItemModal()
+    {
+        showCancelItemModal = false;
+        cancelOrderId = 0;
+        cancelProductId = 0;
+        cancelItemProductName = "";
+        StateHasChanged();
+    }
+
+    private async System.Threading.Tasks.Task ConfirmCancelOrderItem()
+    {
+        try
+        {
+            var reason = "Отменен пользователем";
+            var success = await OrderService.CancelOrderItemAsync(cancelOrderId, cancelProductId, reason);
+
+            if (success)
+            {
+                ShowNotification("✅ Успешно", $"Товар \"{cancelItemProductName}\" отменен");
+                await LoadAllData();
+            }
+            else
+            {
+                ShowNotification("❌ Ошибка", "Не удалось отменить товар. Возможно, прошло более 30 минут с момента заказа.");
+            }
+        }
+        catch (Exception ex)
+        {
+            ShowNotification("❌ Ошибка", ex.Message);
+        }
+        finally
+        {
+            CloseCancelItemModal();
+        }
+    }
+
+    private void ShowNotification(string title, string message)
+    {
+        notificationTitle = title;
+        notificationMessage = message;
+        showNotificationModal = true;
+        StateHasChanged();
+    }
+
+    private void CloseNotificationModal()
+    {
+        showNotificationModal = false;
+        StateHasChanged();
+    }
+
+    private async System.Threading.Tasks.Task SwitchTab(string tab)
+    {
+        activeTab = tab;
+        StateHasChanged();
+        await System.Threading.Tasks.Task.CompletedTask;
+    }
+
+    private void ShowCancelConfirmation(int orderId)
+    {
+        orderToCancel = orderId;
+        showCancelConfirmation = true;
+        StateHasChanged();
+    }
+
+    private void CloseCancelConfirmation()
+    {
+        showCancelConfirmation = false;
+        orderToCancel = 0;
+        StateHasChanged();
+    }
+
+    private async System.Threading.Tasks.Task ConfirmCancelOrder()
+    {
+        try
+        {
+            var success = await OrderService.CancelOrderAsync(orderToCancel);
+            if (success)
+            {
+                ShowNotification("✅ Успешно", $"Заказ #{orderToCancel} успешно отменен");
+                await LoadAllData();
+            }
+            else
+            {
+                ShowNotification("❌ Ошибка", "Не удалось отменить заказ. Возможно, прошло более 30 минут.");
+            }
+        }
+        catch (Exception ex)
+        {
+            ShowNotification("❌ Ошибка", $"Ошибка отмены заказа: {ex.Message}");
+        }
+        finally
+        {
+            showCancelConfirmation = false;
+            orderToCancel = 0;
+            StateHasChanged();
+        }
+    }
+
+    private async System.Threading.Tasks.Task CancelOrder(int orderId)
+    {
+        ShowCancelConfirmation(orderId);
+    }
+
+    private async System.Threading.Tasks.Task WriteReview(int orderId)
+    {
+        NavigationManager.NavigateTo($"/review/{orderId}");
+        await System.Threading.Tasks.Task.CompletedTask;
+    }
+
+    private async System.Threading.Tasks.Task RepeatOrder(int orderId)
+    {
+        var order = completedOrders.FirstOrDefault(o => o.OrderId == orderId);
+        if (order != null && UserService.currentUser != null)
+        {
+            try
+            {
+                var cartItems = new List<CartItem>();
+
+                for (int i = 0; i < order.Products.Count; i++)
+                {
+                    var product = order.Products[i];
+                    var quantity = order.Quantities[i];
+
+                    var cartItem = new CartItem
+                    {
+                        ByerId = UserService.currentUser.Email,
+                        PresentCardId = product.PresentCardId,
+                        Quantity = quantity
+                    };
+                    cartItems.Add(cartItem);
+                }
+
+                var existingCartItems = await ProductService.GetUserCartItemsAsync(UserService.currentUser.Email);
+
+                foreach (var newItem in cartItems)
+                {
+                    var existingItem = existingCartItems.FirstOrDefault(ci => ci.PresentCardId == newItem.PresentCardId);
+                    if (existingItem != null)
+                    {
+                        await ProductService.UpdateCartItemQuantityAsync(
+                            existingItem.CartItemId,
+                            existingItem.Quantity + newItem.Quantity);
+                    }
+                    else
+                    {
+                        await ProductService.AddToCartAsync(
+                            UserService.currentUser.Email,
+                            newItem.PresentCardId,
+                            newItem.Quantity);
+                    }
+                }
+
+                ShowNotification("✅ Успешно", "Товары добавлены в корзину");
+                NavigationManager.NavigateTo("/cart");
+            }
+            catch (Exception ex)
+            {
+                ShowNotification("❌ Ошибка", $"Ошибка при повторении заказа: {ex.Message}");
+            }
+        }
+    }
+
+    private async System.Threading.Tasks.Task RetryLoading()
+    {
+        await LoadAllData();
+    }
+
+    private bool showLogoutConfirmation = false;
+
+    private void ShowLogoutConfirmation()
+    {
+        showLogoutConfirmation = true;
+        StateHasChanged();
+    }
+
+    private void CloseLogoutConfirmation()
+    {
+        showLogoutConfirmation = false;
+        StateHasChanged();
+    }
+
+    private async System.Threading.Tasks.Task ConfirmLogout()
+    {
+        showLogoutConfirmation = false;
+        UserService.Logout();
+        await JSRuntime.InvokeVoidAsync("localStorage.removeItem", "userEmail");
+        ShowNotification("👋 До свидания", "Вы вышли из аккаунта");
+        NavigationManager.NavigateTo("/");
+    }
+
+    private void ContinueShopping()
+    {
+        NavigationManager.NavigateTo("/");
+    }
+
+    private string GetStatusClass(string status)
+    {
+        return status switch
+        {
+            "Создан" => "created",
+            "Оформлен" => "created",
+            "Подтвержден" => "confirmed",
+            "Оплачен" => "paid",
+            "Собран" => "collected",
+            "Отправлен" => "shipped",
+            "В доставке" => "delivering",
+            "Доставлен" => "delivered",
+            "Завершен" => "completed",
+            "Отменен" => "cancelled",
+            "Возврат" => "returned",
+            _ => "unknown"
+        };
+    }
+}

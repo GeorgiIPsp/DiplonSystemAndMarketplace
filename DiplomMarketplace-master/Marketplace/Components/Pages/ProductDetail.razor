@@ -1,0 +1,515 @@
+﻿@page "/product/{ProductId:int}"
+@using Microsoft.EntityFrameworkCore
+@using Marketplace.Services
+@using Marketplace.Models
+@inject IProductService ProductService
+@inject IJSRuntime JSRuntime
+@inject NavigationManager NavigationManager
+@inject UserService UserService
+@rendermode InteractiveServer
+<link href="css/product-detail.css?v=1.0.1" rel="stylesheet" />
+
+<!-- Верхняя панель навигации -->
+<nav class="top-nav">
+    <div class="nav-container">
+        <div class="nav-brand">VALUED</div>
+        <ul class="nav-menu" style="margin-left: auto;">
+            <li><a href="/" class="nav-link">Главная</a></li>
+            @if (isAuthenticated)
+            {
+                <li><a href="/profile" class="nav-link">Профиль</a></li>
+                <li><a href="#" class="nav-link" @onclick="Logout">Выйти</a></li>
+            }
+            else
+            {
+                <li><a href="#" class="nav-link" @onclick="ShowLoginModal">Вход</a></li>
+            }
+            <li><a href="/cart" class="nav-link cart-link">Корзина (@cartItemsCount)</a></li>
+        </ul>
+    </div>
+</nav>
+
+<div class="product-detail-container">
+    @if (product != null)
+    {
+        <div class="product-detail">
+            <div class="product-image-section">
+                <img src="@product.Images" class="product-image-large" alt="@product.Name" />
+            </div>
+
+            <div class="product-info-section">
+                <h1 class="product-title">@product.Name</h1>
+                <p class="product-description">@product.Description</p>
+                <div class="product-price-large">
+                    @if (discountPercentage > 0)
+                    {
+                        <span class="old-price-large">@originalPrice.ToString("N0") руб.</span>
+                        <span class="current-price-large">@discountedPrice.ToString("N0") руб.</span>
+                        <span class="discount-badge-large">-@discountPercentage%</span>
+                    }
+                    else
+                    {
+                        <span class="current-price-large">@product.Price.ToString("N0") руб.</span>
+                    }
+                </div>
+
+                <div class="product-actions">
+                    @if (IsProductInCart(product.PresentCardId))
+                    {
+                        <button class="btn btn-in-cart" disabled>
+                            В корзине
+                        </button>
+                    }
+                    else
+                    {
+                        <button class="btn btn-cart" @onclick="() => AddToCart(product.PresentCardId)">
+                            В корзину
+                        </button>
+                    }
+                    <button class="btn btn-buy" @onclick="() => BuyNow(product.PresentCardId)">
+                        Купить сейчас
+                    </button>
+                </div>
+
+                <div class="product-features">
+                    <h3>Характеристики</h3>
+                    <ul>
+                        @if (attributes != null && attributes.Any())
+                        {
+                            @foreach (var attr in attributes)
+                            {
+                                <li>
+                                    <span class="attr-name">@attr.Name:</span>
+                                    <span class="attr-value">@attr.Value @attr.Unit</span>
+                                </li>
+                            }
+                        }
+                        else
+                        {
+                            <li class="no-attributes">Характеристики отсутствуют</li>
+                        }
+                    </ul>
+                </div>
+                <!-- Информация о наличии на складах - ПОД ХАРАКТЕРИСТИКАМИ -->
+                <div class="product-stock-info">
+                    <h3>Наличие на складах</h3>
+                    <div class="warehouse-info">
+                        @warehouseText
+                    </div>
+                </div>
+            </div>
+        </div>
+    }
+    else
+    {
+        <div class="product-not-found">
+            <h2>Товар не найден</h2>
+            <p>Извините, запрашиваемый товар не существует.</p>
+            <button class="btn-back" @onclick="ReturnToHome">Вернуться на главную</button>
+        </div>
+    }
+</div>
+
+<!-- Модальное окно входа -->
+@if (showLoginModal)
+{
+    <div class="modal-overlay" @onclick="CloseModal">
+        <div class="modal-content" @onclick:stopPropagation>
+            <div class="modal-header">
+                <h3>@(isLoginMode ? "Вход в аккаунт" : "Регистрация")</h3>
+                <button class="modal-close" @onclick="CloseModal">×</button>
+            </div>
+            <div class="modal-body">
+                <div class="form-group">
+                    <label>Email</label>
+                    <input type="email" class="form-input" @bind="user.Email" />
+                </div>
+                <div class="form-group">
+                    <label>Пароль</label>
+                    <input type="password" class="form-input" @bind="user.Password" />
+                </div>
+                @if (!isLoginMode)
+                {
+                    <div class="form-group">
+                        <label>Имя</label>
+                        <input type="text" class="form-input" @bind="user.FirstName" />
+                    </div>
+                    <div class="form-group">
+                        <label>Фамилия</label>
+                        <input type="text" class="form-input" @bind="user.LastName" />
+                    </div>
+                    <div class="form-group">
+                        <label>Телефон</label>
+                        <input type="tel" class="form-input" @bind="user.Phone" />
+                    </div>
+                    <div class="form-group">
+                        <label>Подтвердите пароль</label>
+                        <input type="password" class="form-input" @bind="confirmPassword" />
+                    </div>
+                }
+                <button class="auth-btn" @onclick="HandleAuth">
+                    @(isLoginMode ? "Войти" : "Зарегистрироваться")
+                </button>
+
+                <div class="auth-links">
+                    @if (isLoginMode)
+                    {
+                        <a href="#" @onclick="ToggleMode" class="auth-link">Регистрация</a>
+                        <a href="#" @onclick="ShowForgotPassword" class="auth-link">Не могу войти</a>
+                    }
+                    else
+                    {
+                        <a href="#" @onclick="ToggleMode" class="auth-link">Уже есть аккаунт? Войти</a>
+                    }
+                </div>
+            </div>
+        </div>
+    </div>
+    
+}
+
+@code {
+    [Parameter] public int ProductId { get; set; }
+    private readonly AutoSystemForMarketplaceContext db = new();
+    private PresentCard? product;
+    private bool isAuthenticated = false;
+    private bool showLoginModal = false;
+    private bool isLoginMode = true;
+    private Byer user = new();
+    private string confirmPassword = string.Empty;
+    private List<CartItem> cartItems = new();
+    private int cartItemsCount = 0;
+    private List<ProductAttributeDisplay> attributes = new();
+    private List<Warehouse> warehouseInfo = new();
+    private string warehouseText = string.Empty;
+
+    protected override async System.Threading.Tasks.Task OnInitializedAsync()
+    {
+        await LoadProduct();
+        await LoadProductPrice();
+        await CheckAuthenticationStatus();
+        await LoadWarehouseInfo();
+        if (isAuthenticated)
+        {
+            await LoadUserCart();
+        }
+        await LoadProductAttributes();
+    }
+    private decimal originalPrice = 0;
+    private decimal discountedPrice = 0;
+    private decimal discountPercentage = 0;
+
+    private async System.Threading.Tasks.Task LoadProductPrice()
+    {
+        var priceInfo = await ProductService.GetProductPriceWithDiscountAsync(ProductId, UserService.currentUser?.Email);
+        originalPrice = priceInfo.OriginalPrice;
+        discountedPrice = priceInfo.DiscountedPrice;
+        discountPercentage = priceInfo.DiscountPercentage;
+    
+        if (product != null)
+        {
+            product.Price = discountedPrice;
+            product.OriginalPrice = originalPrice;
+            product.DiscountPercentage = discountPercentage;
+        }
+    }
+    private async System.Threading.Tasks.Task LoadWarehouseInfo()
+    {
+        try
+        {
+            var productPlaces = await db.ProductPlaces
+                .Include(p => p.IdWarehouseNavigation)
+                .Where(p => p.PresentCardId == ProductId)
+                .ToListAsync();
+
+            if (productPlaces.Any())
+            {
+                var textList = new List<string>();
+            
+                foreach (var p in productPlaces)
+                {
+                    string text = "";
+                    string icon = "";
+                    string warehouseName = "";
+                
+                    // Определяем тип склада и иконку
+                    if (p.IdWarehouseNavigation.Type == "Продавец")
+                    {
+                        icon = "📦";
+                        warehouseName = "Склад продавца";
+                    }
+                    else if (p.IdWarehouseNavigation.Type == "Маркетплейс")
+                    {
+                        icon = "🏪";
+                        warehouseName = "Склад маркетплейса";
+                    }
+                    else
+                    {
+                        icon = "🏭";
+                        warehouseName = p.IdWarehouseNavigation.Name;
+                    }
+                
+                    // Форматируем текст в зависимости от количества
+                    if (p.Quantity == 0)
+                    {
+                        text = $"{icon} {warehouseName}: Нет в наличии";
+                    }
+                    else if (p.Quantity < 5)
+                    {
+                        text = $"{icon} {warehouseName}: Осталось {p.Quantity} шт. (заканчивается)";
+                    }
+                    else if (p.Quantity < 10)
+                    {
+                        text = $"{icon} {warehouseName}: Осталось {p.Quantity} шт. (мало)";
+                    }
+                    else if (p.Quantity < 20)
+                    {
+                        text = $"{icon} {warehouseName}: Осталось {p.Quantity} шт.";
+                    }
+                    else if (p.Quantity < 50)
+                    {
+                        text = $"{icon} {warehouseName}: В наличии {p.Quantity} шт.";
+                    }
+                    else if (p.Quantity < 100)
+                    {
+                        text = $"{icon} {warehouseName}: Много ({p.Quantity} шт.)";
+                    }
+                    else
+                    {
+                        text = $"{icon} {warehouseName}: Много (более {p.Quantity} шт.)";
+                    }
+                
+                    textList.Add(text);
+                }
+            
+                warehouseText = string.Join("\n", textList);
+            }
+            else
+            {
+                warehouseText = "📭 Товар временно отсутствует на складах";
+            }
+        }
+        catch (Exception ex)
+        {
+            Console.WriteLine($"Ошибка загрузки информации о складах: {ex.Message}");
+            warehouseText = "❌ Ошибка загрузки информации о складах";
+        }
+    }
+
+    private async System.Threading.Tasks.Task LoadProduct()
+    {
+        product = await ProductService.GetProductByIdAsync(ProductId);
+    }
+
+    private async System.Threading.Tasks.Task LoadProductAttributes()
+    {
+        try
+        {
+            // Получаем характеристики товара
+            var productAttributes = await ProductService.GetProductAttributesAsync(ProductId);
+            attributes = productAttributes;
+        }
+        catch (Exception ex)
+        {
+            Console.WriteLine($"Ошибка загрузки характеристик: {ex.Message}");
+            attributes = new List<ProductAttributeDisplay>();
+        }
+    }
+
+    private async System.Threading.Tasks.Task LoadUserCart()
+    {
+        if (!string.IsNullOrEmpty(UserService.currentUser?.Email))
+        {
+            cartItems = await ProductService.GetUserCartItemsAsync(UserService.currentUser.Email);
+            cartItemsCount = await ProductService.GetCartItemsCountAsync(UserService.currentUser.Email);
+            StateHasChanged();
+        }
+    }
+
+    private async System.Threading.Tasks.Task CheckAuthenticationStatus()
+    {
+        try
+        {
+            var savedEmail = await JSRuntime.InvokeAsync<string>("localStorage.getItem", "userEmail");
+            if (!string.IsNullOrEmpty(savedEmail))
+            {
+                await UserService.LoadUserFromEmailAsync(savedEmail);
+                isAuthenticated = true;
+                await LoadUserCart();
+            }
+        }
+        catch
+        {
+            isAuthenticated = false;
+        }
+    }
+
+    private async System.Threading.Tasks.Task AddToCart(int productId)
+    {
+        if (!isAuthenticated)
+        {
+            await JSRuntime.InvokeVoidAsync("alert", "Для добавления в корзину необходимо войти в систему");
+            ShowLoginModal();
+            return;
+        }
+
+        try
+        {
+            await ProductService.AddToCartAsync(UserService.currentUser.Email, productId, 1);
+            await LoadUserCart();
+            await JSRuntime.InvokeVoidAsync("alert", "Товар добавлен в корзину");
+            StateHasChanged();
+        }
+        catch (Exception ex)
+        {
+            await JSRuntime.InvokeVoidAsync("alert", $"Ошибка: {ex.Message}");
+        }
+    }
+
+    private async System.Threading.Tasks.Task BuyNow(int productId)
+    {
+        if (!isAuthenticated)
+        {
+            await JSRuntime.InvokeVoidAsync("alert", "Для покупки необходимо войти в систему");
+            ShowLoginModal();
+            return;
+        }
+
+        var tempCartItems = new List<TempCartItem>
+        {
+            new TempCartItem
+            {
+                ProductId = productId,
+                Quantity = 1
+            }
+        };
+
+        var cartJson = System.Text.Json.JsonSerializer.Serialize(tempCartItems);
+        await JSRuntime.InvokeVoidAsync("localStorage.setItem", "buyNowCart", cartJson);
+        NavigationManager.NavigateTo("/checkout");
+    }
+
+    private bool IsProductInCart(int productId)
+    {
+        if (!isAuthenticated) return false;
+        return cartItems.Any(ci => ci.PresentCardId == productId);
+    }
+
+    private async System.Threading.Tasks.Task Logout()
+    {
+        isAuthenticated = false;
+        UserService.Logout();
+        cartItems = new List<CartItem>();
+        cartItemsCount = 0;
+        await JSRuntime.InvokeVoidAsync("localStorage.removeItem", "userEmail");
+        StateHasChanged();
+    }
+
+    private void ShowLoginModal()
+    {
+        if (!isAuthenticated)
+        {
+            showLoginModal = true;
+            isLoginMode = true;
+            user = new Byer();
+            confirmPassword = string.Empty;
+            StateHasChanged();
+        }
+    }
+
+    private void CloseModal()
+    {
+        showLoginModal = false;
+        user = new Byer();
+        confirmPassword = string.Empty;
+        StateHasChanged();
+    }
+
+    private void ToggleMode()
+    {
+        isLoginMode = !isLoginMode;
+        user = new Byer();
+        confirmPassword = string.Empty;
+        StateHasChanged();
+    }
+
+    private async System.Threading.Tasks.Task HandleAuth()
+    {
+        if (string.IsNullOrEmpty(user.Email) || string.IsNullOrEmpty(user.Password))
+        {
+            await JSRuntime.InvokeVoidAsync("alert", "Заполните все поля");
+            return;
+        }
+
+        if (!isLoginMode && user.Password != confirmPassword)
+        {
+            await JSRuntime.InvokeVoidAsync("alert", "Пароли не совпадают");
+            return;
+        }
+
+        if (isLoginMode)
+        {
+            var success = await UserService.LoginAsync(user.Email, user.Password);
+            if (success != null)
+            {
+                isAuthenticated = true;
+                await JSRuntime.InvokeVoidAsync("localStorage.setItem", "userEmail", user.Email);
+                await JSRuntime.InvokeVoidAsync("alert", $"Вход выполнен: {user.Email}");
+                await LoadUserCart();
+                CloseModal();
+                StateHasChanged();
+            }
+            else
+            {
+                await JSRuntime.InvokeVoidAsync("alert", "Неверный email или пароль");
+            }
+        }
+        else
+        {
+            var success = await UserService.RegisterAsync(
+                user.Email,
+                user.Password,
+                user.FirstName,
+                user.LastName,
+                user.Phone);
+
+            if (success)
+            {
+                isAuthenticated = true;
+                await JSRuntime.InvokeVoidAsync("localStorage.setItem", "userEmail", user.Email);
+                await JSRuntime.InvokeVoidAsync("alert", $"Регистрация выполнена: {user.Email}");
+                await LoadUserCart();
+                CloseModal();
+                StateHasChanged();
+            }
+            else
+            {
+                await JSRuntime.InvokeVoidAsync("alert", "Пользователь с таким email уже существует");
+            }
+        }
+    }
+
+    private void ShowForgotPassword()
+    {
+        Console.WriteLine("Восстановление пароля");
+    }
+
+    private void ReturnToHome()
+    {
+        NavigationManager.NavigateTo("/");
+    }
+
+    private class TempCartItem
+    {
+        public int ProductId { get; set; }
+        public int Quantity { get; set; }
+ 
+    }
+    public class ProductAttributeDisplay
+    {
+        public string Name { get; set; } = string.Empty;
+        public string Value { get; set; } = string.Empty;
+        public string? Unit { get; set; }
+    }
+}
+

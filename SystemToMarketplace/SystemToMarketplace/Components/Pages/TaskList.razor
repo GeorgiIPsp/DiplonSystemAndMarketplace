@@ -1,0 +1,549 @@
+﻿@page "/taskList"
+@inject IJSRuntime JSRuntime
+@inject NavigationManager NavigationManager
+@using AutomathetionService.Services
+@using SystemToMarketplace.Models
+@using Microsoft.EntityFrameworkCore
+@inject AuthService AuthService
+@inject AutoSystemForMarketplaceContext Context
+@rendermode InteractiveServer
+<link href="css/task.css?v=@(DateTime.Now.Ticks)" rel="stylesheet" />
+
+<!-- Верхняя панель навигации -->
+<nav class="top-nav">
+    <div class="nav-container">
+        <a href="/tasks" class="nav-brand" style="text-decoration: none; color: white; cursor: pointer;">REIGN</a>
+        <div class="nav-user-info">
+            <span class="user-name">@currentEmployee?.FirstName @currentEmployee?.LastName</span>
+            <span class="user-role">@currentRole</span>
+        </div>
+        <ul class="nav-menu" style="margin-left: auto;">
+            <li><a href="/taskList" class="nav-link active">Задачи</a></li>
+            <li><a href="#" class="nav-link" @onclick="Logout">Выйти</a></li>
+        </ul>
+    </div>
+</nav>
+
+@if (isInitialized)
+{
+    <div class="tasks-container">
+        <div class="tasks-header">
+            <p>Список задач (@filteredTasks.Count)</p>
+        </div>
+
+        <!-- Фильтр по статусу -->
+        <div class="filter-section">
+            <div class="filter-group">
+                <label>Статус:</label>
+                <select @bind="selectedStatus" @bind:event="onchange" class="filter-select">
+                    <option value="all">Все задачи</option>
+                    <option value="Создана">Создана</option>
+                    <option value="В работе">В работе</option>
+                </select>
+            </div>
+        </div>
+
+        <!-- Строка поиска -->
+        <div class="search-container">
+            <div class="search-input-wrapper">
+                <input type="text"
+                       class="search-input"
+                       placeholder="Поиск по названию, товару или складу..."
+                       value="@searchQuery"
+                       @oninput="OnSearchInput" />
+                @if (!string.IsNullOrEmpty(searchQuery))
+                {
+                    <button class="search-clear" @onclick="ClearSearch">×</button>
+                }
+            </div>
+        </div>
+
+        <div class="tasks-grid">
+            @if (filteredTasks.Any())
+            {
+                @foreach (var task in filteredTasks)
+                {
+                    <div class="task-card @(GetPriorityClass(task.Priority))-priority @(task.StatusName == "В работе" ? "in-progress" : "")" @onclick="() => ViewTaskDetails(task.TaskId)">
+                        <div class="task-content">
+                            <div class="task-header">
+                                <h3>@task.TitleName</h3>
+                                <span class="task-order">Заказ #@task.OrderId</span>
+                            </div>
+                            <div class="task-details">
+                                <p><strong>Товар:</strong> @task.ProductName</p>
+                                <p><strong>Количество:</strong> @task.Quantity шт.</p>
+                                <p><strong>Склад:</strong> @task.WarehouseName</p>
+                            </div>
+                            <div class="task-meta">
+                                <span class="priority-badge @GetPriorityClass(task.Priority)">Приоритет - @GetPriorityText(task.Priority)</span>
+                                <span class="status-badge @GetTaskStatusClass(task.StatusName)">@task.StatusName</span>
+                            </div>
+                            <div class="task-date">
+                                Создана: @task.DateCreated.ToString("dd.MM.yyyy HH:mm")
+                            </div>
+                            @if (task.StatusName == "В работе" && task.EmployeeId == currentEmployee?.EmployeeMarketplaceId)
+                            {
+                                <div class="task-assigned">Вы уже работаете над этой задачей</div>
+                            }
+                            else if (task.StatusName == "В работе")
+                            {
+                                <div class="task-assigned-other">Задача занята другим сотрудником</div>
+                            }
+                        </div>
+                    </div>
+                }
+            }
+            else
+            {
+                <div class="no-results">
+                    <p>Нет задач для выполнения</p>
+                </div>
+            }
+        </div>
+    </div>
+}
+else
+{
+    <div class="tasks-container">
+        <div class="tasks-header">
+            <p>Загрузка...</p>
+        </div>
+    </div>
+}
+
+<!-- Модальное окно ошибки -->
+@if (showErrorModal)
+{
+    <div class="modal-overlay" @onclick="CloseErrorModal">
+        <div class="modal-content error-modal" @onclick:stopPropagation>
+            <div class="modal-header">
+                <h3>❌ Ошибка</h3>
+                <button class="modal-close" @onclick="CloseErrorModal">×</button>
+            </div>
+            <div class="modal-body">
+                <p>@errorMessage</p>
+            </div>
+            <div class="modal-actions">
+                <button class="btn-primary" @onclick="CloseErrorModal">OK</button>
+            </div>
+        </div>
+    </div>
+}
+
+@code {
+    private bool isInitialized = false;
+    private string searchQuery = "";
+    private string selectedStatus = "all";
+    private List<EmployeeTaskDto> allTasks = new();
+    private List<EmployeeTaskDto> filteredTasks = new();
+    private EmployeeMarketplace? currentEmployee = null;
+    private string currentRole = "";
+    private bool showErrorModal = false;
+    private string errorMessage = "";
+    
+    private const int STATUS_CREATED = 1;
+    private const int STATUS_IN_PROGRESS = 2;
+    private const int STATUS_COMPLETED = 3;
+
+    private Dictionary<string, List<string>> roleTaskMapping = new();
+
+    protected override async System.Threading.Tasks.Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (firstRender)
+        {
+            await CheckAuthentication();
+            if (isInitialized)
+            {
+                await LoadEmployeeInfo();
+                await LoadRoleTaskMapping();
+                await LoadTasks();
+            }
+        }
+    }
+
+    private async System.Threading.Tasks.Task CheckAuthentication()
+    {
+        try
+        {
+            var isAuthenticated = await JSRuntime.InvokeAsync<string>("localStorage.getItem", "isAuthenticated");
+            if (isAuthenticated != "true")
+            {
+                NavigationManager.NavigateTo("/");
+                return;
+            }
+
+            var userRole = await JSRuntime.InvokeAsync<string>("localStorage.getItem", "userRole");
+            if (userRole == "administrator")
+            {
+                NavigationManager.NavigateTo("/home");
+            }
+            isInitialized = true;
+            StateHasChanged();
+        }
+        catch (Exception ex)
+        {
+            Console.WriteLine($"Authentication error: {ex.Message}");
+        }
+    }
+
+    private async System.Threading.Tasks.Task LoadEmployeeInfo()
+    {
+        try
+        {
+            var email = await JSRuntime.InvokeAsync<string>("localStorage.getItem", "userEmail");
+            if (string.IsNullOrEmpty(email)) return;
+
+            currentEmployee = await Context.EmployeeMarketplaces
+                .Include(e => e.Role)
+                .Include(e => e.Warehouse)
+                .FirstOrDefaultAsync(e => e.Email == email);
+
+            if (currentEmployee != null)
+            {
+                currentRole = currentEmployee.Role?.RoleName ?? "Сотрудник";
+                Console.WriteLine($"=== ИНФОРМАЦИЯ О СОТРУДНИКЕ ===");
+                Console.WriteLine($"ID: {currentEmployee.EmployeeMarketplaceId}");
+                Console.WriteLine($"Имя: {currentEmployee.FirstName} {currentEmployee.LastName}");
+                Console.WriteLine($"Email: {currentEmployee.Email}");
+                Console.WriteLine($"RoleId: {currentEmployee.RoleId}");
+                Console.WriteLine($"Роль: {currentRole}");
+                Console.WriteLine($"WarehouseId: {currentEmployee.WarehouseId}");
+            }
+            else
+            {
+                Console.WriteLine("Сотрудник не найден!");
+            }
+        }
+        catch (Exception ex)
+        {
+            Console.WriteLine($"Ошибка загрузки сотрудника: {ex.Message}");
+        }
+    }
+
+    private async System.Threading.Tasks.Task LoadRoleTaskMapping()
+    {
+        try
+        {
+            var allRoles = await Context.RoleEmployees.ToListAsync();
+        
+            // Выводим все роли для отладки
+            Console.WriteLine("=== ВСЕ РОЛИ ИЗ БД ===");
+            foreach (var role in allRoles)
+            {
+                Console.WriteLine($"RoleId: {role.RoleId}, RoleName: {role.RoleName}");
+            }
+        
+            foreach (var role in allRoles)
+            {
+                var taskTypes = new List<string>();
+            
+                switch (role.RoleName)
+                {
+                    case "Сборщик заказов":
+                        taskTypes.Add("Сборка");
+                        break;
+                    case "Сортировщик":
+                        taskTypes.Add("Сортировка");
+                        break;
+                    case "Упаковщик":
+                        taskTypes.Add("Упаковка");
+                        break;
+                    case "Отправитель":
+                        taskTypes.Add("Отправка");
+                        break;
+                    case "Доставщик":
+                        taskTypes.Add("Доставка");
+                        break;
+                    case "Кладовщик":
+                        taskTypes.Add("Сборка");
+                        taskTypes.Add("Упаковка");
+                        break;
+                    case "Оператор":
+                        taskTypes.Add("Проверка");
+                        break;
+                    case "Менеджер склада":
+                        taskTypes.AddRange(new[] { "Сборка", "Сортировка", "Упаковка", "Отправка", "Доставка", "Проверка" });
+                        break;
+                    default:
+                        taskTypes.Add("Задача");
+                        break;
+                }
+            
+                roleTaskMapping[role.RoleName] = taskTypes;
+                Console.WriteLine($"Роль '{role.RoleName}' может выполнять: {string.Join(", ", taskTypes)}");
+            }
+        }
+        catch (Exception ex)
+        {
+            Console.WriteLine($"Ошибка загрузки соответствия ролей: {ex.Message}");
+        }
+    }
+
+    private async System.Threading.Tasks.Task LoadTasks()
+    {
+        try
+        {
+            if (currentEmployee == null) return;
+
+            Console.WriteLine($"=== ЗАГРУЗКА ЗАДАЧ ДЛЯ СОТРУДНИКА ===");
+            Console.WriteLine($"Сотрудник: {currentEmployee.FirstName} {currentEmployee.LastName}");
+            Console.WriteLine($"Роль: {currentRole}");
+            Console.WriteLine($"RoleId: {currentEmployee.RoleId}");
+            Console.WriteLine($"Склад: {currentEmployee.WarehouseId}");
+
+            // Получаем типы задач для роли сотрудника
+            var allowedTaskTypes = new List<string>();
+            if (roleTaskMapping.ContainsKey(currentRole))
+            {
+                allowedTaskTypes = roleTaskMapping[currentRole];
+                Console.WriteLine($"Разрешенные типы задач: {string.Join(", ", allowedTaskTypes)}");
+            }
+            else
+            {
+                Console.WriteLine($"Роль '{currentRole}' не найдена в mapping!");
+                allTasks = new List<EmployeeTaskDto>();
+                filteredTasks = new List<EmployeeTaskDto>();
+                StateHasChanged();
+                return;
+            }
+
+            if (!allowedTaskTypes.Any())
+            {
+                Console.WriteLine("Для этой роли нет задач");
+                allTasks = new List<EmployeeTaskDto>();
+                filteredTasks = new List<EmployeeTaskDto>();
+                StateHasChanged();
+                return;
+            }
+
+            // Получаем задачи на складе сотрудника
+            var tasks = await Context.Tasks
+                .Include(t => t.Warehouse)
+                .Include(t => t.Description)
+                .Where(t => t.WarehouseId == currentEmployee.WarehouseId)
+                .ToListAsync();
+
+            Console.WriteLine($"Всего задач на складе: {tasks.Count}");
+
+            var taskDtos = new List<EmployeeTaskDto>();
+
+            foreach (var task in tasks)
+            {
+                string taskTypeName = task.Description?.TitleDescription1 ?? "";
+                Console.WriteLine($"Задача #{task.TaskId}: тип '{taskTypeName}'");
+            
+                if (!allowedTaskTypes.Contains(taskTypeName))
+                {
+                    Console.WriteLine($"  - Не подходит под роль (разрешены: {string.Join(", ", allowedTaskTypes)})");
+                    continue;
+                }
+
+                // Получаем последний статус задачи
+                var lastTaskHistory = await Context.TaskHistories
+                    .Where(th => th.TaskId == task.TaskId)
+                    .OrderByDescending(th => th.ChangedAt)
+                    .Select(th => new { th.StatusTaskId, th.EmployeeMarketplaceId })
+                    .FirstOrDefaultAsync();
+
+                int currentStatusId = lastTaskHistory?.StatusTaskId ?? STATUS_CREATED;
+            
+                var status = await Context.TaskCompletionStatuses
+                    .Where(s => s.StatusTaskId == currentStatusId)
+                    .Select(s => s.TitleStatus)
+                    .FirstOrDefaultAsync();
+            
+                string statusName = status ?? "Создана";
+
+                bool showTask = currentStatusId == STATUS_CREATED || currentStatusId == STATUS_IN_PROGRESS;
+            
+                if (!showTask)
+                {
+                    Console.WriteLine($"  - Задача скрыта (статус: {statusName})");
+                    continue;
+                }
+
+                var orderItems = await Context.OrderItems
+                    .Include(oi => oi.PresentCard)
+                    .Where(oi => oi.OrderId == task.OrderId)
+                    .ToListAsync();
+
+                foreach (var item in orderItems)
+                {
+                    taskDtos.Add(new EmployeeTaskDto
+                    {
+                        TaskId = task.TaskId,
+                        OrderId = task.OrderId ?? 0,
+                        ProductName = item.PresentCard?.Name ?? "Неизвестный товар",
+                        Quantity = item.Count,
+                        TitleName = taskTypeName,
+                        WarehouseName = task.Warehouse?.Name ?? "Неизвестный склад",
+                        Priority = CalculatePriority(task.DateCreated ?? DateTime.Now),
+                        StatusName = statusName,
+                        DateCreated = task.DateCreated ?? DateTime.Now,
+                        EmployeeId = lastTaskHistory?.EmployeeMarketplaceId
+                    });
+                }
+            }
+
+            allTasks = taskDtos;
+            FilterTasks();
+            StateHasChanged();
+        
+            Console.WriteLine($"Загружено задач для сотрудника: {taskDtos.Count}");
+        }
+        catch (Exception ex)
+        {
+            Console.WriteLine($"Ошибка загрузки задач: {ex.Message}");
+            Console.WriteLine($"StackTrace: {ex.StackTrace}");
+            allTasks = new List<EmployeeTaskDto>();
+            filteredTasks = new List<EmployeeTaskDto>();
+            StateHasChanged();
+        }
+    }
+
+    private void FilterTasks()
+    {
+        var query = allTasks.AsEnumerable();
+
+        if (!string.IsNullOrWhiteSpace(searchQuery))
+        {
+            query = query.Where(t => t.TitleName?.Contains(searchQuery, StringComparison.OrdinalIgnoreCase) == true ||
+                                      t.ProductName?.Contains(searchQuery, StringComparison.OrdinalIgnoreCase) == true ||
+                                      t.WarehouseName?.Contains(searchQuery, StringComparison.OrdinalIgnoreCase) == true ||
+                                      t.OrderId.ToString().Contains(searchQuery));
+        }
+
+        if (selectedStatus != "all")
+        {
+            query = query.Where(t => t.StatusName == selectedStatus);
+        }
+
+        filteredTasks = query.ToList();
+        StateHasChanged();
+    }
+
+    private void OnSearchInput(ChangeEventArgs e)
+    {
+        searchQuery = e.Value?.ToString() ?? string.Empty;
+        FilterTasks();
+    }
+
+    private void ClearSearch()
+    {
+        searchQuery = "";
+        FilterTasks();
+    }
+
+    private async void ViewTaskDetails(int taskId)
+    {
+        // Проверяем, не занята ли задача другим сотрудником
+        var task = allTasks.FirstOrDefault(t => t.TaskId == taskId);
+        
+        if (task != null && task.StatusName == "В работе" && task.EmployeeId != currentEmployee?.EmployeeMarketplaceId)
+        {
+            errorMessage = "Эта задача уже взята в работу другим сотрудником!";
+            showErrorModal = true;
+            StateHasChanged();
+            return;
+        }
+
+        // Если задача в статусе "Создана" - меняем на "В работе"
+        if (task != null && task.StatusName == "Создана")
+        {
+            await UpdateTaskStatus(taskId, STATUS_IN_PROGRESS);
+        }
+        
+        NavigationManager.NavigateTo($"/taskemployee/{taskId}");
+    }
+
+    private async System.Threading.Tasks.Task UpdateTaskStatus(int taskId, int statusId)
+    {
+        try
+        {
+            var taskHistory = new SystemToMarketplace.Models.TaskHistory
+            {
+                TaskId = taskId,
+                StatusTaskId = statusId,
+                EmployeeMarketplaceId = currentEmployee?.EmployeeMarketplaceId,
+                ChangedAt = DateTime.Now
+            };
+            Context.TaskHistories.Add(taskHistory);
+            await Context.SaveChangesAsync();
+        }
+        catch (Exception ex)
+        {
+            Console.WriteLine($"Ошибка обновления статуса: {ex.Message}");
+        }
+    }
+
+    private void CloseErrorModal()
+    {
+        showErrorModal = false;
+        errorMessage = "";
+        StateHasChanged();
+    }
+
+    private string GetPriorityText(int priority)
+    {
+        return priority switch
+        {
+            3 => "высокий",
+            2 => "средний",
+            1 => "низкий",
+            _ => "средний"
+        };
+    }
+
+    private string GetPriorityClass(int priority)
+    {
+        return priority switch
+        {
+            3 => "high",
+            2 => "medium",
+            1 => "low",
+            _ => "medium"
+        };
+    }
+
+    private string GetTaskStatusClass(string statusName)
+    {
+        return statusName?.ToLower() switch
+        {
+            "создана" => "status-new",
+            "в работе" => "status-in-progress",
+            _ => "status-new"
+        };
+    }
+
+    private int CalculatePriority(DateTime dateCreated)
+    {
+        var daysPassed = (DateTime.Now - dateCreated).TotalDays;
+        if (daysPassed >= 3) return 3;
+        else if (daysPassed >= 2) return 2;
+        else return 1;
+    }
+
+    private async System.Threading.Tasks.Task Logout()
+    {
+        AuthService.Logout();
+        await JSRuntime.InvokeVoidAsync("localStorage.removeItem", "userEmail");
+        await JSRuntime.InvokeVoidAsync("localStorage.removeItem", "userRole");
+        await JSRuntime.InvokeVoidAsync("localStorage.removeItem", "userName");
+        await JSRuntime.InvokeVoidAsync("localStorage.removeItem", "isAuthenticated");
+        NavigationManager.NavigateTo("/");
+    }
+
+    public class EmployeeTaskDto
+    {
+        public int TaskId { get; set; }
+        public int OrderId { get; set; }
+        public string ProductName { get; set; } = string.Empty;
+        public int Quantity { get; set; }
+        public string TitleName { get; set; } = string.Empty;
+        public string WarehouseName { get; set; } = string.Empty;
+        public int Priority { get; set; }
+        public string StatusName { get; set; } = string.Empty;
+        public DateTime DateCreated { get; set; }
+        public int? EmployeeId { get; set; }
+    }
+}

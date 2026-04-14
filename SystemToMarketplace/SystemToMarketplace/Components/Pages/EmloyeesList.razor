@@ -1,0 +1,440 @@
+﻿@page "/employees"
+@inject IJSRuntime JSRuntime
+@inject NavigationManager NavigationManager
+@using AutomathetionService.Services
+@using SystemToMarketplace.Models
+@using Microsoft.EntityFrameworkCore
+@inject AuthService AuthService
+@inject AutoSystemForMarketplaceContext Context
+@rendermode InteractiveServer
+<link href="css/admin.css" rel="stylesheet" />
+
+<!-- Верхняя панель навигации -->
+<nav class="top-nav">
+    <div class="nav-container">
+        <div class="nav-brand">REIGN - Админ</div>
+        <ul class="nav-menu" style="margin-left: auto;">
+            <li><a href="/admin" class="nav-link">Трудозатратность</a></li>
+            <li><a href="/tasksHistory" class="nav-link">История задач</a></li>
+            <li><a href="/employees" class="nav-link active">Сотрудники</a></li>
+            <li><a href="#" class="nav-link" @onclick="Logout">Выйти</a></li>
+        </ul>
+    </div>
+</nav>
+
+@if (isInitialized)
+{
+    <div class="admin-container">
+        <div class="admin-header">
+            <h1>Управление сотрудниками</h1>
+            <button class="btn btn-primary" @onclick="ShowAddEmployeeModal">+ Добавить сотрудника</button>
+        </div>
+
+        <!-- Поиск -->
+        <div class="filters-section">
+            <div class="search-box">
+                <input type="text"
+                       class="search-input"
+                       placeholder="Поиск по имени, email или должности..."
+                       value="@searchTerm"
+                       @oninput="OnSearchChange" />
+                @if (!string.IsNullOrEmpty(searchTerm))
+                {
+                    <button class="search-clear" @onclick="ClearSearch">×</button>
+                }
+            </div>
+        </div>
+
+        <!-- Таблица сотрудников -->
+        <div class="employees-table">
+            <div class="table-container">
+                <table class="data-table">
+                    <thead>
+                        <tr>
+                            <th>ID</th>
+                            <th>Сотрудник</th>
+                            <th>Должность</th>
+                            <th>Email</th>
+                            <th>Склад</th>
+                            <th>Действия</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        @if (filteredEmployees.Any())
+                        {
+                            @foreach (var employee in filteredEmployees)
+                            {
+                                <tr>
+                                    <td>@employee.EmployeeMarketplaceId</td>
+                                    <td>
+                                        <div class="employee-info">
+                                            <div class="employee-name">@employee.FirstName @employee.LastName</div>
+                                        </div>
+                                    </td>
+                                    <td>
+                                        <span class="role-badge @GetRoleClass(employee.Role?.RoleName ?? "")">@(employee.Role?.RoleName ?? "Не указана")</span>
+                                    </td>
+                                    <td>@employee.Email</td>
+                                    <td>@(employee.Warehouse?.Name ?? "Не указан")</td>
+                                    <td>
+                                        <div class="action-buttons">
+                                            <button class="btn btn-sm btn-edit" @onclick="() => ShowEditEmployeeModal(employee)">
+                                                Редактировать
+                                            </button>
+                                            <button class="btn btn-sm btn-danger" @onclick="() => DeleteEmployee(employee)">
+                                                Удалить
+                                            </button>
+                                        </div>
+                                    </td>
+                                </tr>
+                            }
+                        }
+                        else
+                        {
+                            <tr>
+                                <td colspan="6" class="empty-table">Нет данных</td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+            </div>
+        </div>
+    </div>
+
+    @if (showEmployeeModal)
+    {
+        <div class="modal-overlay" @onclick="CloseEmployeeModal">
+            <div class="modal-content" @onclick:stopPropagation>
+                <div class="modal-header">
+                    <h3>@(editingEmployee == null ? "Добавить сотрудника" : "Редактировать сотрудника")</h3>
+                    <button class="modal-close" @onclick="CloseEmployeeModal">×</button>
+                </div>
+
+                <div class="modal-body">
+                    <div class="form-group">
+                        <label>Имя *</label>
+                        <input type="text" @bind="employeeFirstName" class="form-input" placeholder="Введите имя" />
+                    </div>
+
+                    <div class="form-group">
+                        <label>Фамилия *</label>
+                        <input type="text" @bind="employeeLastName" class="form-input" placeholder="Введите фамилию" />
+                    </div>
+
+                    <div class="form-group">
+                        <label>Email *</label>
+                        <input type="email" @bind="employeeEmail" class="form-input" placeholder="Введите email" />
+                    </div>
+
+                    <div class="form-group">
+                        <label>Пароль @(editingEmployee == null ? "*" : "(оставьте пустым чтобы не менять)")</label>
+                        <input type="password" @bind="employeePassword" class="form-input" placeholder="Введите пароль" />
+                    </div>
+
+                    <div class="form-group">
+                        <label>Должность *</label>
+                        <select @bind="employeeRoleId" class="form-select">
+                            <option value="0">Выберите должность</option>
+                            @foreach (var role in roles)
+                            {
+                                <option value="@role.RoleId">@role.RoleName</option>
+                            }
+                        </select>
+                    </div>
+
+                    <div class="form-group">
+                        <label>Склад *</label>
+                        <select @bind="employeeWarehouseId" class="form-select">
+                            <option value="0">Выберите склад</option>
+                            @foreach (var warehouse in warehouses)
+                            {
+                                <option value="@warehouse.WarehouseId">@warehouse.Name (@warehouse.Type)</option>
+                            }
+                        </select>
+                    </div>
+
+                    @if (!string.IsNullOrEmpty(employeeError))
+                    {
+                        <div class="error-message">@employeeError</div>
+                    }
+                </div>
+
+                <div class="modal-actions">
+                    <button class="btn btn-primary" @onclick="SaveEmployee" disabled="@(!CanSaveEmployee)">
+                        @(editingEmployee == null ? "Добавить сотрудника" : "Сохранить изменения")
+                    </button>
+                    <button class="btn btn-secondary" @onclick="CloseEmployeeModal">Отмена</button>
+                </div>
+            </div>
+        </div>
+    }
+}
+else
+{
+    <div class="admin-container">
+        <div class="admin-header">
+            <h1>Загрузка...</h1>
+        </div>
+    </div>
+}
+
+@code {
+    private List<EmployeeMarketplace> allEmployees = new();
+    private List<EmployeeMarketplace> filteredEmployees = new();
+    private List<RoleEmployee> roles = new();
+    private List<Warehouse> warehouses = new();
+    private bool showEmployeeModal = false;
+    private EmployeeMarketplace? editingEmployee = null;
+    private string employeeFirstName = "";
+    private string employeeLastName = "";
+    private string employeeEmail = "";
+    private string employeePassword = "";
+    private int employeeRoleId = 0;
+    private int employeeWarehouseId = 0;
+    private string employeeError = "";
+    private bool isInitialized = false;
+    
+    // Поиск
+    private string searchTerm = "";
+
+    protected override async System.Threading.Tasks.Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (firstRender)
+        {
+            await CheckAuthentication();
+        }
+    }
+
+    private async System.Threading.Tasks.Task CheckAuthentication()
+    {
+        try
+        {
+            var userRole = await JSRuntime.InvokeAsync<string>("localStorage.getItem", "userRole");
+            if (userRole != "administrator")
+            {
+                NavigationManager.NavigateTo("/");
+                return;
+            }
+
+            await LoadEmployees();
+            await LoadRoles();
+            await LoadWarehouses();
+            
+            isInitialized = true;
+            StateHasChanged();
+        }
+        catch (Exception ex)
+        {
+            Console.WriteLine($"Authentication error: {ex.Message}");
+        }
+    }
+
+    private async System.Threading.Tasks.Task LoadEmployees()
+    {
+        try
+        {
+            allEmployees = await Context.EmployeeMarketplaces
+                .Include(e => e.Role)
+                .Include(e => e.Warehouse)
+                .ToListAsync();
+            
+            ApplyFilter();
+        }
+        catch (Exception ex)
+        {
+            Console.WriteLine($"Ошибка загрузки сотрудников: {ex.Message}");
+        }
+    }
+
+    private async System.Threading.Tasks.Task LoadRoles()
+    {
+        try
+        {
+            roles = await Context.RoleEmployees.ToListAsync();
+        }
+        catch (Exception ex)
+        {
+            Console.WriteLine($"Ошибка загрузки ролей: {ex.Message}");
+        }
+    }
+
+    private async System.Threading.Tasks.Task LoadWarehouses()
+    {
+        try
+        {
+            warehouses = await Context.Warehouses.ToListAsync();
+        }
+        catch (Exception ex)
+        {
+            Console.WriteLine($"Ошибка загрузки складов: {ex.Message}");
+        }
+    }
+
+    private void OnSearchChange(ChangeEventArgs e)
+    {
+        searchTerm = e.Value?.ToString() ?? "";
+        ApplyFilter();
+        StateHasChanged();
+    }
+
+    private void ClearSearch()
+    {
+        searchTerm = "";
+        ApplyFilter();
+        StateHasChanged();
+    }
+
+    private void ApplyFilter()
+    {
+        if (string.IsNullOrWhiteSpace(searchTerm))
+        {
+            filteredEmployees = allEmployees.ToList();
+        }
+        else
+        {
+            var term = searchTerm.ToLower();
+            filteredEmployees = allEmployees
+                .Where(e => (e.FirstName + " " + e.LastName).ToLower().Contains(term) ||
+                            e.Email.ToLower().Contains(term) ||
+                            (e.Role?.RoleName ?? "").ToLower().Contains(term))
+                .ToList();
+        }
+    }
+
+    private void ShowAddEmployeeModal()
+    {
+        editingEmployee = null;
+        employeeFirstName = "";
+        employeeLastName = "";
+        employeeEmail = "";
+        employeePassword = "";
+        employeeRoleId = 0;
+        employeeWarehouseId = 0;
+        employeeError = "";
+        showEmployeeModal = true;
+        StateHasChanged();
+    }
+
+    private void ShowEditEmployeeModal(EmployeeMarketplace employee)
+    {
+        editingEmployee = employee;
+        employeeFirstName = employee.FirstName;
+        employeeLastName = employee.LastName;
+        employeeEmail = employee.Email;
+        employeePassword = "";
+        employeeRoleId = employee.RoleId;
+        employeeWarehouseId = employee.WarehouseId;
+        employeeError = "";
+        showEmployeeModal = true;
+        StateHasChanged();
+    }
+
+    private void CloseEmployeeModal()
+    {
+        showEmployeeModal = false;
+        editingEmployee = null;
+        StateHasChanged();
+    }
+
+    private bool CanSaveEmployee => !string.IsNullOrEmpty(employeeFirstName) &&
+                                  !string.IsNullOrEmpty(employeeLastName) &&
+                                  !string.IsNullOrEmpty(employeeEmail) &&
+                                  employeeRoleId > 0 &&
+                                  employeeWarehouseId > 0 &&
+                                  (editingEmployee != null || !string.IsNullOrEmpty(employeePassword));
+
+    private async System.Threading.Tasks.Task SaveEmployee()
+    {
+        try
+        {
+            if (editingEmployee == null)
+            {
+                // Добавление нового сотрудника
+                var newEmployee = new EmployeeMarketplace
+                {
+                    FirstName = employeeFirstName,
+                    LastName = employeeLastName,
+                    Email = employeeEmail,
+                    Password = employeePassword, // В реальном проекте нужно хэшировать
+                    RoleId = employeeRoleId,
+                    WarehouseId = employeeWarehouseId,
+                    DateCreated = DateTime.Now
+                };
+
+                Context.EmployeeMarketplaces.Add(newEmployee);
+                await Context.SaveChangesAsync();
+            }
+            else
+            {
+                // Редактирование существующего сотрудника
+                editingEmployee.FirstName = employeeFirstName;
+                editingEmployee.LastName = employeeLastName;
+                editingEmployee.Email = employeeEmail;
+                editingEmployee.RoleId = employeeRoleId;
+                editingEmployee.WarehouseId = employeeWarehouseId;
+                
+                if (!string.IsNullOrEmpty(employeePassword))
+                {
+                    editingEmployee.Password = employeePassword;
+                }
+
+                Context.EmployeeMarketplaces.Update(editingEmployee);
+                await Context.SaveChangesAsync();
+            }
+
+            await LoadEmployees();
+            CloseEmployeeModal();
+            StateHasChanged();
+        }
+        catch (Exception ex)
+        {
+            employeeError = $"Ошибка сохранения: {ex.Message}";
+            StateHasChanged();
+        }
+    }
+
+    private async System.Threading.Tasks.Task DeleteEmployee(EmployeeMarketplace employee)
+    {
+        var confirmed = await JSRuntime.InvokeAsync<bool>("confirm", $"Вы уверены, что хотите удалить сотрудника {employee.FirstName} {employee.LastName}?");
+        
+        if (confirmed)
+        {
+            try
+            {
+                Context.EmployeeMarketplaces.Remove(employee);
+                await Context.SaveChangesAsync();
+                await LoadEmployees();
+                StateHasChanged();
+            }
+            catch (Exception ex)
+            {
+                await JSRuntime.InvokeVoidAsync("alert", $"Ошибка удаления: {ex.Message}");
+            }
+        }
+    }
+
+    private string GetRoleClass(string roleName)
+    {
+        return roleName switch
+        {
+            "Сборщик заказов" => "role-picker",
+            "Сортировщик" => "role-sorter",
+            "Упаковщик" => "role-packer",
+            "Доставщик" => "role-delivery",
+            "Оператор" => "role-operator",
+            "Менеджер склада" => "role-manager",
+            "Администратор" => "role-admin",
+            _ => ""
+        };
+    }
+
+    private async System.Threading.Tasks.Task Logout()
+    {
+        AuthService.Logout();
+        await JSRuntime.InvokeVoidAsync("localStorage.removeItem", "userEmail");
+        await JSRuntime.InvokeVoidAsync("localStorage.removeItem", "userRole");
+        await JSRuntime.InvokeVoidAsync("localStorage.removeItem", "userName");
+        await JSRuntime.InvokeVoidAsync("localStorage.removeItem", "isAuthenticated");
+        NavigationManager.NavigateTo("/");
+    }
+}

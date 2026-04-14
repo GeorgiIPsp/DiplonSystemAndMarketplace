@@ -1,0 +1,390 @@
+﻿@page "/tasksHistory"
+@inject IJSRuntime JSRuntime
+@inject NavigationManager NavigationManager
+@using AutomathetionService.Services
+@using SystemToMarketplace.Models
+@using Microsoft.EntityFrameworkCore
+@inject AuthService AuthService
+@inject AutoSystemForMarketplaceContext Context
+@rendermode InteractiveServer
+<link href="css/admin.css" rel="stylesheet" />
+
+<!-- Верхняя панель навигации -->
+<nav class="top-nav">
+    <div class="nav-container">
+        <div class="nav-brand">REIGN - Админ</div>
+        <ul class="nav-menu" style="margin-left: auto;">
+            <li><a href="/admin" class="nav-link">Трудозатратность</a></li>
+            <li><a href="/tasksHistory" class="nav-link active">История задач</a></li>
+            <li><a href="/employees" class="nav-link">Сотрудники</a></li>
+            <li><a href="#" class="nav-link" @onclick="Logout">Выйти</a></li>
+        </ul>
+    </div>
+</nav>
+
+@if (isInitialized)
+{
+    <div class="admin-container">
+        <div class="admin-header">
+            <h1>История задач</h1>
+        </div>
+
+        <!-- Статистика -->
+        <div class="stats-grid">
+            <div class="stat-card">
+                <div class="stat-value">@totalTasksCount</div>
+                <div class="stat-label">Всего задач</div>
+            </div>
+            <div class="stat-card">
+                <div class="stat-value">@completedTasksCount</div>
+                <div class="stat-label">Выполнено</div>
+            </div>
+            <div class="stat-card">
+                <div class="stat-value">@inProgressTasksCount</div>
+                <div class="stat-label">В работе</div>
+            </div>
+            <div class="stat-card">
+                <div class="stat-value">@uniqueEmployeesCount</div>
+                <div class="stat-label">Сотрудников</div>
+            </div>
+        </div>
+
+        <!-- Поиск и фильтры -->
+        <div class="filters-section">
+            <div class="search-box">
+                <input type="text"
+                       class="search-input"
+                       placeholder="Поиск по ID задачи, сотруднику, типу работы..."
+                       value="@searchTerm"
+                       @oninput="OnSearchChange" />
+                @if (!string.IsNullOrEmpty(searchTerm))
+                {
+                    <button class="search-clear" @onclick="ClearSearch">×</button>
+                }
+            </div>
+            <div class="filter-group">
+                <label>Статус:</label>
+                <select value="@statusFilter" @onchange="OnFilterChange">
+                    <option value="all">Все статусы</option>
+                    <option value="Создана">Создана</option>
+                    <option value="В работе">В работе</option>
+                    <option value="Выполнена">Выполнена</option>
+                    <option value="Просрочена">Просрочена</option>
+                    <option value="Отменена">Отменена</option>
+                </select>
+            </div>
+            <div class="filter-group">
+                <label>Сортировка:</label>
+                <select value="@sortBy" @onchange="OnSortChange">
+                    <option value="date_desc">Сначала новые</option>
+                    <option value="date_asc">Сначала старые</option>
+                    <option value="task_asc">ID задачи (возр.)</option>
+                    <option value="task_desc">ID задачи (убыв.)</option>
+                </select>
+            </div>
+        </div>
+
+        <!-- Таблица истории задач -->
+        <div class="tasks-table">
+            <div class="table-header">
+                <h2>История изменений задач</h2>
+                <div class="table-info">Показано @filteredHistory.Count из @taskHistory.Count записей</div>
+            </div>
+
+            <div class="table-container">
+                <table class="data-table">
+                    <thead>
+                        <tr>
+                            <th>ID задачи</th>
+                            <th>Сотрудник</th>
+                            <th>Тип работы</th>
+                            <th>Описание</th>
+                            <th>Дата изменения</th>
+                            <th>Статус</th>
+                            <th>Комментарий</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        @if (filteredHistory.Any())
+                        {
+                            @foreach (var task in filteredHistory)
+                            {
+                                <tr>
+                                    <td>@task.TaskId</td>
+                                    <td>
+                                        <div class="employee-info">
+                                            <div class="employee-name">@task.EmployeeName</div>
+                                            <div class="employee-role">@task.EmployeeRole</div>
+                                        </div>
+                                    </td>
+                                    <td>
+                                        <span class="work-type-badge @GetWorkTypeClass(task.WorkType)">@task.WorkType</span>
+                                    </td>
+                                    <td>@task.TaskDescription</td>
+                                    <td>@task.ChangedAt.ToString("dd.MM.yyyy HH:mm:ss")</td>
+                                    <td>
+                                        <span class="status-badge @GetStatusClass(task.StatusName)">@task.StatusName</span>
+                                    </td>
+                                    <td class="comment-cell">@(string.IsNullOrEmpty(task.Comment) ? "—" : task.Comment)</td>
+                                </tr>
+                            }
+                        }
+                        else
+                        {
+                            <tr>
+                                <td colspan="7" class="empty-table">Нет данных</td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+            </div>
+        </div>
+    </div>
+}
+else
+{
+    <div class="admin-container">
+        <div class="admin-header">
+            <h1>Загрузка...</h1>
+        </div>
+    </div>
+}
+
+@code {
+    private List<TaskHistoryItem> taskHistory = new();
+    private List<TaskHistoryItem> filteredHistory = new();
+    private int totalTasksCount = 0;
+    private int completedTasksCount = 0;
+    private int inProgressTasksCount = 0;
+    private int uniqueEmployeesCount = 0;
+    private bool isInitialized = false;
+    
+    // Поиск и фильтры
+    private string searchTerm = "";
+    private string statusFilter = "all";
+    private string sortBy = "date_desc";
+
+    protected override async System.Threading.Tasks.Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (firstRender)
+        {
+            await CheckAuthentication();
+        }
+    }
+
+    private async System.Threading.Tasks.Task CheckAuthentication()
+    {
+        try
+        {
+            var userRole = await JSRuntime.InvokeAsync<string>("localStorage.getItem", "userRole");
+            if (userRole != "administrator")
+            {
+                NavigationManager.NavigateTo("/");
+                return;
+            }
+
+            await LoadTaskHistory();
+            isInitialized = true;
+            StateHasChanged();
+        }
+        catch (Exception ex)
+        {
+            Console.WriteLine($"Authentication error: {ex.Message}");
+        }
+    }
+
+    private async System.Threading.Tasks.Task LoadTaskHistory()
+    {
+        try
+        {
+            // Загружаем все TaskHistory с связанными данными
+            var histories = await Context.TaskHistories
+                .Include(th => th.Task)
+                    .ThenInclude(t => t.Description)
+                .Include(th => th.Task)
+                    .ThenInclude(t => t.Warehouse)
+                .Include(th => th.StatusTask)
+                .Include(th => th.EmployeeMarketplace)
+                    .ThenInclude(e => e.Role)
+                .OrderByDescending(th => th.ChangedAt)
+                .ToListAsync();
+
+            var list = new List<TaskHistoryItem>();
+
+            foreach (var history in histories)
+            {
+                string employeeName = "Система";
+                string employeeRole = "";
+                
+                if (history.EmployeeMarketplace != null)
+                {
+                    employeeName = $"{history.EmployeeMarketplace.FirstName} {history.EmployeeMarketplace.LastName}".Trim();
+                    employeeRole = history.EmployeeMarketplace.Role?.RoleName ?? "";
+                }
+                else if (history.SellerId.HasValue)
+                {
+                    var seller = await Context.Sellers.FindAsync(history.SellerId.Value);
+                    employeeName = seller?.FirstName + " " + seller?.LastName ?? "Продавец";
+                    employeeRole = "Продавец";
+                }
+
+                string workType = history.Task?.Description?.TitleDescription1 ?? "Неизвестно";
+                string taskDescription = $"Заказ #{history.Task?.OrderId}, {workType}";
+
+                list.Add(new TaskHistoryItem
+                {
+                    TaskId = history.TaskId,
+                    EmployeeName = employeeName,
+                    EmployeeRole = employeeRole,
+                    WorkType = workType,
+                    TaskDescription = taskDescription,
+                    StatusName = history.StatusTask?.TitleStatus ?? "Неизвестно",
+                    ChangedAt = history.ChangedAt ?? DateTime.Now,
+                    Comment = ""
+                });
+            }
+
+            taskHistory = list;
+            
+            // Применяем фильтры и сортировку
+            ApplyFiltersAndSort();
+            CalculateStatistics();
+            StateHasChanged();
+        }
+        catch (Exception ex)
+        {
+            Console.WriteLine($"Ошибка загрузки истории: {ex.Message}");
+        }
+    }
+
+    private void OnSearchChange(ChangeEventArgs e)
+    {
+        searchTerm = e.Value?.ToString() ?? "";
+        ApplyFiltersAndSort();
+        StateHasChanged();
+    }
+
+    private void OnFilterChange(ChangeEventArgs e)
+    {
+        statusFilter = e.Value?.ToString() ?? "all";
+        ApplyFiltersAndSort();
+        StateHasChanged();
+    }
+
+    private void OnSortChange(ChangeEventArgs e)
+    {
+        sortBy = e.Value?.ToString() ?? "date_desc";
+        ApplyFiltersAndSort();
+        StateHasChanged();
+    }
+
+    private void ApplyFiltersAndSort()
+    {
+        var query = taskHistory.AsEnumerable();
+
+        // Фильтр по поиску
+        if (!string.IsNullOrWhiteSpace(searchTerm))
+        {
+            var term = searchTerm.ToLower();
+            query = query.Where(t => t.TaskId.ToString().Contains(term) ||
+                                      t.EmployeeName.ToLower().Contains(term) ||
+                                      t.WorkType.ToLower().Contains(term) ||
+                                      t.TaskDescription.ToLower().Contains(term));
+        }
+
+        // Фильтр по статусу
+        if (statusFilter != "all")
+        {
+            query = query.Where(t => t.StatusName == statusFilter);
+        }
+
+        // Сортировка
+        query = sortBy switch
+        {
+            "date_asc" => query.OrderBy(t => t.ChangedAt),
+            "task_asc" => query.OrderBy(t => t.TaskId),
+            "task_desc" => query.OrderByDescending(t => t.TaskId),
+            _ => query.OrderByDescending(t => t.ChangedAt) // date_desc по умолчанию
+        };
+
+        filteredHistory = query.ToList();
+    }
+
+    private void CalculateStatistics()
+    {
+        // Всего уникальных задач
+        totalTasksCount = taskHistory.Select(t => t.TaskId).Distinct().Count();
+
+        // Статусы задач (последний статус каждой задачи)
+        var lastStatuses = taskHistory
+            .GroupBy(t => t.TaskId)
+            .Select(g => g.OrderByDescending(t => t.ChangedAt).First())
+            .ToList();
+
+        completedTasksCount = lastStatuses.Count(t => t.StatusName == "Выполнена");
+        inProgressTasksCount = lastStatuses.Count(t => t.StatusName == "В работе");
+
+        // Уникальные сотрудники (исключая "Система")
+        uniqueEmployeesCount = taskHistory
+            .Where(t => t.EmployeeName != "Система")
+            .Select(t => t.EmployeeName)
+            .Distinct()
+            .Count();
+    }
+
+    private void ClearSearch()
+    {
+        searchTerm = "";
+        ApplyFiltersAndSort();
+        StateHasChanged();
+    }
+
+    private string GetWorkTypeClass(string workType)
+    {
+        return workType switch
+        {
+            "Сборка" => "work-type-picking",
+            "Сортировка" => "work-type-sorting",
+            "Упаковка" => "work-type-packing",
+            "Отправка" => "work-type-shipping",
+            "Доставка" => "work-type-delivery",
+            "Проверка" => "work-type-check",
+            _ => ""
+        };
+    }
+
+    private string GetStatusClass(string status)
+    {
+        return status switch
+        {
+            "Создана" => "status-new",
+            "В работе" => "status-in-progress",
+            "Выполнена" => "status-completed",
+            "Просрочена" => "status-expired",
+            "Отменена" => "status-cancelled",
+            _ => ""
+        };
+    }
+
+    private async System.Threading.Tasks.Task Logout()
+    {
+        AuthService.Logout();
+        await JSRuntime.InvokeVoidAsync("localStorage.removeItem", "userEmail");
+        await JSRuntime.InvokeVoidAsync("localStorage.removeItem", "userRole");
+        await JSRuntime.InvokeVoidAsync("localStorage.removeItem", "userName");
+        await JSRuntime.InvokeVoidAsync("localStorage.removeItem", "isAuthenticated");
+        NavigationManager.NavigateTo("/");
+    }
+
+    public class TaskHistoryItem
+    {
+        public int TaskId { get; set; }
+        public string EmployeeName { get; set; } = string.Empty;
+        public string EmployeeRole { get; set; } = string.Empty;
+        public string WorkType { get; set; } = string.Empty;
+        public string TaskDescription { get; set; } = string.Empty;
+        public string StatusName { get; set; } = string.Empty;
+        public DateTime ChangedAt { get; set; }
+        public string Comment { get; set; } = string.Empty;
+    }
+}

@@ -1,0 +1,587 @@
+﻿@page "/taskemployee/{TaskId:int}"
+@inject IJSRuntime JSRuntime
+@inject NavigationManager NavigationManager
+@using AutomathetionService.Services
+@using SystemToMarketplace.Models
+@using Microsoft.EntityFrameworkCore
+@inject AuthService AuthService
+@inject AutoSystemForMarketplaceContext Context
+@rendermode InteractiveServer
+<link href="css/taskDetail.css?v=@(DateTime.Now.Ticks)" rel="stylesheet" />
+
+<nav class="top-nav">
+    <div class="nav-container">
+        <div class="nav-brand">REIGN</div>
+        <ul class="nav-menu" style="margin-left: auto;">
+            <li><a href="#" class="nav-link" @onclick="Logout">Выйти</a></li>
+        </ul>
+    </div>
+</nav>
+
+@if (isLoading)
+{
+    <div class="loading-container">
+        <div class="spinner"></div>
+        <p>Загрузка...</p>
+    </div>
+}
+else if (task != null)
+{
+    <div class="task-detail-container">
+        <div class="task-detail-card">
+            <div class="task-detail-header">
+                <h1>REIGN</h1>
+                <h2>@task.TitleName</h2>
+            </div>
+
+            <div class="task-detail-content">
+                <div class="task-section">
+                    <h3>Информация о товаре:</h3>
+                    <p><strong>Наименование:</strong> @task.ProductName</p>
+                    <p><strong>Артикул:</strong> @task.Article</p>
+                </div>
+
+                <div class="task-section">
+                    <h3>Детали заказа:</h3>
+                    <p><strong>Склад:</strong> @task.WarehouseName</p>
+                    <p><strong>Количество:</strong> @task.Quantity шт.</p>
+                    <p><strong>Заказ #:</strong> @task.OrderId</p>
+                    <p><strong>Приоритет:</strong> <span class="priority-badge @GetPriorityClass(task.Priority)">@GetPriorityText(task.Priority)</span></p>
+                    <p><strong>Статус:</strong> <span class="status-badge @GetTaskStatusClass(task.StatusName)">@task.StatusName</span></p>
+                    <p><strong>Стеллаж:</strong> @(string.IsNullOrEmpty(task.Rack) ? "Не указан" : task.Rack)</p>
+                    <p><strong>Полка:</strong> @(string.IsNullOrEmpty(task.Shelf) ? "Не указана" : task.Shelf)</p>
+                    <p><strong>Создана:</strong> @task.DateCreated.ToString("dd.MM.yyyy HH:mm")</p>
+                </div>
+
+                <hr class="divider" />
+
+                <div class="task-section">
+                    <h3>Памятка:</h3>
+                    <div class="instructions">
+                        <p>1. Проверьте целостность упаковки</p>
+                        <p>2. Сверьте количество товара с заказом</p>
+                        <p>3. Убедитесь в отсутствии брака</p>
+                        <p>4. Подготовьте товар к отправке</p>
+                    </div>
+                </div>
+
+                <div class="task-actions">
+                    <button class="btn btn-cancel" @onclick="CancelTask" disabled="@isProcessing">Отменить задачу</button>
+                    <button class="btn btn-complete" @onclick="CompleteTask" disabled="@isProcessing">Завершить задачу</button>
+                </div>
+            </div>
+        </div>
+    </div>
+}
+else
+{
+    <div class="error-container">
+        <p>Задача не найдена</p>
+        <button class="btn btn-back" @onclick="GoBack">Вернуться к задачам</button>
+    </div>
+}
+
+<!-- Модальное окно ошибки -->
+@if (showErrorModal)
+{
+    <div class="modal-overlay" @onclick="CloseErrorModal">
+        <div class="modal-content error-modal" @onclick:stopPropagation>
+            <div class="modal-header">
+                <h3>❌ Ошибка</h3>
+                <button class="modal-close" @onclick="CloseErrorModal">×</button>
+            </div>
+            <div class="modal-body">
+                <p>@errorMessage</p>
+            </div>
+            <div class="modal-actions">
+                <button class="btn-primary" @onclick="CloseErrorModal">OK</button>
+            </div>
+        </div>
+    </div>
+}
+
+@code {
+    [Parameter]
+    public int TaskId { get; set; }
+    
+    private TaskDetailDto? task = null;
+    private bool isLoading = true;
+    private bool isProcessing = false;
+    private EmployeeMarketplace? currentEmployee = null;
+    private bool showErrorModal = false;
+    private string errorMessage = "";
+    
+    private const int STATUS_CREATED = 1;
+    private const int STATUS_IN_PROGRESS = 2;
+    private const int STATUS_COMPLETED = 3;
+
+    // Словарь для хранения ID статусов заказа
+    private Dictionary<string, int> orderStatusIds = new();
+
+    protected override async System.Threading.Tasks.Task OnInitializedAsync()
+    {
+        await LoadCurrentEmployee();
+        await LoadOrderStatuses();
+        await LoadTaskDetails();
+    }
+
+    private async System.Threading.Tasks.Task LoadCurrentEmployee()
+    {
+        try
+        {
+            var email = await JSRuntime.InvokeAsync<string>("localStorage.getItem", "userEmail");
+            if (string.IsNullOrEmpty(email)) return;
+
+            currentEmployee = await Context.EmployeeMarketplaces
+                .FirstOrDefaultAsync(e => e.Email == email);
+        }
+        catch (Exception ex)
+        {
+            Console.WriteLine($"Ошибка загрузки сотрудника: {ex.Message}");
+        }
+    }
+
+    private async System.Threading.Tasks.Task LoadOrderStatuses()
+    {
+        try
+        {
+            var statuses = await Context.DictionaryStatusHistories.ToListAsync();
+            foreach (var status in statuses)
+            {
+                orderStatusIds[status.StatusName] = status.DictionaryStatusHistoryId;
+                Console.WriteLine($"Статус: {status.StatusName} -> ID: {status.DictionaryStatusHistoryId}");
+            }
+        }
+        catch (Exception ex)
+        {
+            Console.WriteLine($"Ошибка загрузки статусов заказа: {ex.Message}");
+        }
+    }
+
+    private async System.Threading.Tasks.Task LoadTaskDetails()
+    {
+        try
+        {
+            isLoading = true;
+            StateHasChanged();
+        
+            var dbTask = await Context.Tasks
+                .Include(t => t.Warehouse)
+                .Include(t => t.Description)
+                .FirstOrDefaultAsync(t => t.TaskId == TaskId);
+
+            if (dbTask == null)
+            {
+                task = null;
+                return;
+            }
+
+            // Проверяем, не занята ли задача другим сотрудником
+            var lastHistory = await Context.TaskHistories
+                .Where(th => th.TaskId == TaskId)
+                .OrderByDescending(th => th.ChangedAt)
+                .Select(th => new { th.StatusTaskId, th.EmployeeMarketplaceId })
+                .FirstOrDefaultAsync();
+
+            if (lastHistory != null && lastHistory.StatusTaskId == STATUS_IN_PROGRESS && lastHistory.EmployeeMarketplaceId != currentEmployee?.EmployeeMarketplaceId)
+            {
+                errorMessage = "Эта задача уже взята в работу другим сотрудником!";
+                showErrorModal = true;
+                isLoading = false;
+                StateHasChanged();
+                return;
+            }
+
+            string titleName = dbTask.Description?.TitleDescription1 ?? "Задача";
+
+            var orderItems = await Context.OrderItems
+                .Include(oi => oi.PresentCard)
+                .Where(oi => oi.OrderId == dbTask.OrderId)
+                .ToListAsync();
+
+            var orderItem = orderItems.FirstOrDefault();
+            if (orderItem == null)
+            {
+                task = null;
+                return;
+            }
+
+            var productPlace = await Context.ProductPlaces
+                .Where(pp => pp.PresentCardId == orderItem.PresentCardId && pp.IdWarehouse == dbTask.WarehouseId)
+                .Select(pp => new { pp.Shelving, pp.Shelf })
+                .FirstOrDefaultAsync();
+
+            var daysPassed = (DateTime.Now - (dbTask.DateCreated ?? DateTime.Now)).TotalDays;
+            int priority = daysPassed >= 3 ? 3 : daysPassed >= 2 ? 2 : 1;
+            
+            var statusName = "Создана";
+            if (lastHistory != null)
+            {
+                var status = await Context.TaskCompletionStatuses
+                    .Where(s => s.StatusTaskId == lastHistory.StatusTaskId)
+                    .Select(s => s.TitleStatus)
+                    .FirstOrDefaultAsync();
+                statusName = status ?? "Создана";
+            }
+
+            task = new TaskDetailDto
+            {
+                TaskId = dbTask.TaskId,
+                OrderId = dbTask.OrderId ?? 0,
+                ProductName = orderItem.PresentCard.Name,
+                Article = orderItem.PresentCard.Brand ?? "Не указан",
+                Quantity = orderItem.Count,
+                WarehouseName = dbTask.Warehouse?.Name ?? "Неизвестный склад",
+                Priority = priority,
+                TitleName = titleName,
+                StatusName = statusName,
+                Rack = productPlace?.Shelving ?? "",
+                Shelf = productPlace?.Shelf ?? "",
+                DateCreated = dbTask.DateCreated ?? DateTime.Now
+            };
+        }
+        catch (Exception ex)
+        {
+            Console.WriteLine($"Ошибка загрузки задачи: {ex.Message}");
+            task = null;
+        }
+        finally
+        {
+            isLoading = false;
+            StateHasChanged();
+        }
+    }
+
+    private async System.Threading.Tasks.Task CompleteTask()
+    {
+        if (task == null) return;
+
+        isProcessing = true;
+        StateHasChanged();
+
+        try
+        {
+            // Проверяем, что задача не завершена другим сотрудником
+            var lastHistory = await Context.TaskHistories
+                .Where(th => th.TaskId == TaskId)
+                .OrderByDescending(th => th.ChangedAt)
+                .Select(th => new { th.StatusTaskId, th.EmployeeMarketplaceId })
+                .FirstOrDefaultAsync();
+
+            if (lastHistory != null && lastHistory.StatusTaskId == STATUS_IN_PROGRESS && lastHistory.EmployeeMarketplaceId != currentEmployee?.EmployeeMarketplaceId)
+            {
+                errorMessage = "Эта задача уже взята в работу другим сотрудником!";
+                showErrorModal = true;
+                isProcessing = false;
+                StateHasChanged();
+                return;
+            }
+
+            // Завершаем текущую задачу
+            var completedStatus = await Context.TaskCompletionStatuses
+                .Where(s => s.StatusTaskId == STATUS_COMPLETED)
+                .Select(s => s.StatusTaskId)
+                .FirstOrDefaultAsync();
+
+            if (completedStatus != 0)
+            {
+                var taskHistory = new SystemToMarketplace.Models.TaskHistory
+                {
+                    TaskId = TaskId,
+                    StatusTaskId = completedStatus,
+                    EmployeeMarketplaceId = currentEmployee?.EmployeeMarketplaceId,
+                    ChangedAt = DateTime.Now
+                };
+                await Context.TaskHistories.AddAsync(taskHistory);
+                await Context.SaveChangesAsync();
+            }
+
+            // ОПРЕДЕЛЯЕМ СЛЕДУЮЩУЮ ЗАДАЧУ И ОБНОВЛЯЕМ СТАТУС ЗАКАЗА
+            string currentTaskName = task.TitleName;
+        
+            switch (currentTaskName)
+            {
+                case "Сборка":
+                    // Обновляем статус заказа на "Собран"
+                    if (orderStatusIds.ContainsKey("Собран"))
+                    {
+                        await UpdateOrderStatus(task.OrderId, orderStatusIds["Собран"]);
+                    }
+                    await CreateNextTask(task.OrderId, "Сортировка");
+                    break;
+                
+                case "Сортировка":
+                    // Сортировка не меняет статус заказа
+                    await CreateNextTask(task.OrderId, "Упаковка");
+                    break;
+                
+                case "Упаковка":
+                    // Упаковщик завершил упаковку и сразу отправляет
+                    // Обновляем статус заказа на "Отправлен"
+                    if (orderStatusIds.ContainsKey("Отправлен"))
+                    {
+                        await UpdateOrderStatus(task.OrderId, orderStatusIds["Отправлен"]);
+                    }
+                    // Обновляем статус заказа на "В доставке"
+                    if (orderStatusIds.ContainsKey("В доставке"))
+                    {
+                        await UpdateOrderStatus(task.OrderId, orderStatusIds["В доставке"]);
+                    }
+                    // Создаем задачу для доставщика
+                    await CreateNextTask(task.OrderId, "Доставка");
+                    break;
+                
+                case "Доставка":
+                    // Доставщик завершил доставку
+                    if (orderStatusIds.ContainsKey("Доставлен"))
+                    {
+                        await UpdateOrderStatus(task.OrderId, orderStatusIds["Доставлен"]);
+                    }
+                    // Завершаем заказ
+                    if (orderStatusIds.ContainsKey("Завершен"))
+                    {
+                        await UpdateOrderStatus(task.OrderId, orderStatusIds["Завершен"]);
+                    }
+                    break;
+            }
+
+            GoBack();
+        }
+        catch (Exception ex)
+        {
+            Console.WriteLine($"Ошибка: {ex.Message}");
+            errorMessage = ex.Message;
+            showErrorModal = true;
+        }
+        finally
+        {
+            isProcessing = false;
+            StateHasChanged();
+        }
+    }
+
+    private async System.Threading.Tasks.Task UpdateOrderStatus(int orderId, int statusId)
+    {
+        var order = await Context.Orders.FindAsync(orderId);
+        if (order != null)
+        {
+            var orderItems = await Context.OrderItems
+                .Where(oi => oi.OrderId == orderId)
+                .ToListAsync();
+
+            foreach (var orderItem in orderItems)
+            {
+                // Проверяем, не добавлен ли уже этот статус
+                var existingStatus = await Context.StatusHistoryOrders
+                    .FirstOrDefaultAsync(sh => sh.OrderItemsId == orderItem.OrderItemsId && sh.DictionaryStatusHistoryId == statusId);
+
+                if (existingStatus == null)
+                {
+                    var statusHistory = new StatusHistoryOrder
+                    {
+                        OrderItemsId = orderItem.OrderItemsId,
+                        DictionaryStatusHistoryId = statusId,
+                        DataEdit = DateTime.Now
+                    };
+                    await Context.StatusHistoryOrders.AddAsync(statusHistory);
+                }
+            }
+            await Context.SaveChangesAsync();
+            
+            var statusName = await Context.DictionaryStatusHistories
+                .Where(d => d.DictionaryStatusHistoryId == statusId)
+                .Select(d => d.StatusName)
+                .FirstOrDefaultAsync();
+                
+            Console.WriteLine($"Статус заказа #{orderId} обновлен на '{statusName}'");
+        }
+    }
+
+    private async System.Threading.Tasks.Task CreateNextTask(int orderId, string taskTypeName)
+    {
+        // Получаем тип следующей задачи
+        var nextTaskType = await Context.TitleDescriptions
+            .FirstOrDefaultAsync(td => td.TitleDescription1 == taskTypeName);
+
+        if (nextTaskType == null)
+        {
+            Console.WriteLine($"Тип задачи '{taskTypeName}' не найден");
+            return;
+        }
+
+        // Получаем склад маркетплейса
+        var marketplaceWarehouse = await Context.Warehouses
+            .FirstOrDefaultAsync(w => w.Type == "Маркетплейс");
+
+        if (marketplaceWarehouse == null)
+        {
+            Console.WriteLine("Склад маркетплейса не найден");
+            return;
+        }
+
+        // Создаем следующую задачу
+        var newTask = new SystemToMarketplace.Models.Task
+        {
+            OrderId = orderId,
+            WarehouseId = marketplaceWarehouse.WarehouseId,
+            Priority = 2,
+            ActualHourseWork = 0,
+            DateCreated = DateTime.Now,
+            DescriptionId = nextTaskType.DescriptionId
+        };
+
+        await Context.Tasks.AddAsync(newTask);
+        await Context.SaveChangesAsync();
+
+        // Создаем историю для новой задачи
+        var createdStatus = await Context.TaskCompletionStatuses
+            .Where(s => s.StatusTaskId == STATUS_CREATED)
+            .Select(s => s.StatusTaskId)
+            .FirstOrDefaultAsync();
+
+        if (createdStatus != 0)
+        {
+            var newTaskHistory = new SystemToMarketplace.Models.TaskHistory
+            {
+                TaskId = newTask.TaskId,
+                StatusTaskId = createdStatus,
+                EmployeeMarketplaceId = null,
+                ChangedAt = DateTime.Now
+            };
+            await Context.TaskHistories.AddAsync(newTaskHistory);
+            await Context.SaveChangesAsync();
+        }
+
+        Console.WriteLine($"Создана задача {taskTypeName} #{newTask.TaskId} для заказа #{orderId}");
+    }
+
+    private async System.Threading.Tasks.Task CancelTask()
+    {
+        if (task == null) return;
+
+        isProcessing = true;
+        StateHasChanged();
+
+        try
+        {
+            // Проверяем, что задача не завершена другим сотрудником
+            var lastHistory = await Context.TaskHistories
+                .Where(th => th.TaskId == TaskId)
+                .OrderByDescending(th => th.ChangedAt)
+                .Select(th => new { th.StatusTaskId, th.EmployeeMarketplaceId })
+                .FirstOrDefaultAsync();
+
+            if (lastHistory != null && lastHistory.StatusTaskId == STATUS_IN_PROGRESS && lastHistory.EmployeeMarketplaceId != currentEmployee?.EmployeeMarketplaceId)
+            {
+                errorMessage = "Эта задача уже взята в работу другим сотрудником!";
+                showErrorModal = true;
+                isProcessing = false;
+                StateHasChanged();
+                return;
+            }
+
+            // Отмена - возвращаем в статус "Создана"
+            var createdStatus = await Context.TaskCompletionStatuses
+                .Where(s => s.StatusTaskId == STATUS_CREATED)
+                .Select(s => s.StatusTaskId)
+                .FirstOrDefaultAsync();
+
+            if (createdStatus != 0)
+            {
+                var taskHistory = new SystemToMarketplace.Models.TaskHistory
+                {
+                    TaskId = TaskId,
+                    StatusTaskId = createdStatus,
+                    EmployeeMarketplaceId = null,
+                    ChangedAt = DateTime.Now
+                };
+                await Context.TaskHistories.AddAsync(taskHistory);
+                await Context.SaveChangesAsync();
+            }
+
+            GoBack();
+        }
+        catch (Exception ex)
+        {
+            Console.WriteLine($"Ошибка: {ex.Message}");
+            errorMessage = ex.Message;
+            showErrorModal = true;
+        }
+        finally
+        {
+            isProcessing = false;
+            StateHasChanged();
+        }
+    }
+
+    private void CloseErrorModal()
+    {
+        showErrorModal = false;
+        errorMessage = "";
+        GoBack();
+    }
+
+    private void GoBack()
+    {
+        NavigationManager.NavigateTo("/taskList");
+    }
+
+    private string GetPriorityText(int priority)
+    {
+        return priority switch
+        {
+            3 => "высокий",
+            2 => "средний",
+            1 => "низкий",
+            _ => "средний"
+        };
+    }
+
+    private string GetPriorityClass(int priority)
+    {
+        return priority switch
+        {
+            3 => "high",
+            2 => "medium",
+            1 => "low",
+            _ => "medium"
+        };
+    }
+
+    private string GetTaskStatusClass(string statusName)
+    {
+        return statusName?.ToLower() switch
+        {
+            "создана" => "status-new",
+            "в работе" => "status-in-progress",
+            "выполнена" => "status-completed",
+            _ => "status-new"
+        };
+    }
+
+    private async System.Threading.Tasks.Task Logout()
+    {
+        AuthService.Logout();
+        await JSRuntime.InvokeVoidAsync("localStorage.removeItem", "userEmail");
+        await JSRuntime.InvokeVoidAsync("localStorage.removeItem", "userRole");
+        await JSRuntime.InvokeVoidAsync("localStorage.removeItem", "userName");
+        await JSRuntime.InvokeVoidAsync("localStorage.removeItem", "isAuthenticated");
+        NavigationManager.NavigateTo("/");
+    }
+
+    public class TaskDetailDto
+    {
+        public int TaskId { get; set; }
+        public int OrderId { get; set; }
+        public string ProductName { get; set; } = string.Empty;
+        public string Article { get; set; } = string.Empty;
+        public int Quantity { get; set; }
+        public string WarehouseName { get; set; } = string.Empty;
+        public int Priority { get; set; }
+        public string TitleName { get; set; } = string.Empty;
+        public string StatusName { get; set; } = string.Empty;
+        public string Rack { get; set; } = string.Empty;
+        public string Shelf { get; set; } = string.Empty;
+        public DateTime DateCreated { get; set; }
+    }
+}

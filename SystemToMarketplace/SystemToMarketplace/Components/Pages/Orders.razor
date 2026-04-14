@@ -1,0 +1,492 @@
+﻿@page "/orders"
+@inject IJSRuntime JSRuntime
+@inject NavigationManager NavigationManager
+@using AutomathetionService.Services
+@using SystemToMarketplace.Models
+@using Microsoft.EntityFrameworkCore
+@inject AuthService AuthService
+@inject AutoSystemForMarketplaceContext Context
+@rendermode InteractiveServer
+<link href="css/orders.css?v=@(DateTime.Now.Ticks)" rel="stylesheet"/>
+
+<!-- Верхняя панель навигации -->
+<nav class="top-nav">
+    <div class="nav-container">
+        <div class="nav-brand">REIGN</div>
+        <ul class="nav-menu" style="margin-left: auto;">
+            <li><a href="/sellerHome" class="nav-link">Аналитика</a></li>
+            <li><a href="/products" class="nav-link">Товары</a></li>
+            <li><a href="/orders" class="nav-link active">Заказы</a></li>
+            <li><a href="/taskSeller" class="nav-link">Задачи</a></li>
+            <li><a href="#" class="nav-link" @onclick="Logout">Выйти</a></li>
+        </ul>
+    </div>
+</nav>
+
+@if (isLoading)
+{
+    <div class="loading-container">
+        <div class="spinner"></div>
+        <p>Загрузка заказов...</p>
+    </div>
+}
+else
+{
+    <div class="orders-container">
+        <div class="orders-header">
+            <h2>Мои заказы</h2>
+            <p>Товары в заказах: @sellerOrderItems.Count</p>
+        </div>
+
+        <!-- Фильтры -->
+        <div class="filters-section">
+            <div class="filter-group">
+                <label>Статус:</label>
+                <select @onchange="(ChangeEventArgs e) => { selectedStatus = e.Value?.ToString(); ApplyFilters(); }" class="filter-select">
+                    <option value="">Все статусы</option>
+                    <option value="Оформлен">Оформлен</option>
+                    <option value="Принят в работу">Принят в работу</option>
+                    <option value="В сборке">В сборке</option>
+                    <option value="В доставке">В доставке</option>
+                    <option value="Доставлен">Доставлен</option>
+                    <option value="Отменен">Отменен</option>
+                </select>
+            </div>
+            <div class="filter-group">
+                <label>Поиск по заказу #:</label>
+                <input type="number" @onchange="(ChangeEventArgs e) => { searchOrderId = int.TryParse(e.Value?.ToString(), out var val) ? val : null; ApplyFilters(); }" class="filter-input" placeholder="Номер заказа" />
+            </div>
+        </div>
+
+        <div class="orders-grid">
+            @if (filteredOrderItems.Any())
+            {
+                @foreach (var item in filteredOrderItems)
+                {
+                    <div class="order-card @GetStatusClass(item.Status)">
+                        <div class="order-header">
+                            <div class="order-number">Заказ #@item.OrderId</div>
+                            <div class="order-status @GetStatusClass(item.Status)">@item.Status</div>
+                        </div>
+
+                        <div class="product-info">
+                            <div class="product-name">@item.ProductName</div>
+                            <div class="product-details">
+                                <span>Количество: @item.Quantity шт.</span>
+                                <span>Цена: @item.Price.ToString("N0") ₽</span>
+                                <span>Сумма: @item.TotalPrice.ToString("N0") ₽</span>
+                            </div>
+                        </div>
+
+                        <div class="order-info">
+                            <div class="info-row">
+                                <span class="info-label">Покупатель:</span>
+                                <span class="info-value">@item.BuyerEmail</span>
+                            </div>
+                            <div class="info-row">
+                                <span class="info-label">Дата заказа:</span>
+                                <span class="info-value">@item.OrderDate.ToString("dd.MM.yyyy HH:mm")</span>
+                            </div>
+                            @if (!string.IsNullOrEmpty(item.ReasonCancellation))
+                            {
+                                <div class="info-row">
+                                    <span class="info-label">Причина отмены:</span>
+                                    <span class="info-value cancellation-reason">@item.ReasonCancellation</span>
+                                </div>
+                            }
+                        </div>
+
+                        <div class="order-actions">
+                            @if (item.Status == "Оформлен")
+                            {
+                                <button class="btn-cancel" @onclick='() => ShowCancelModal(item)'>
+                                    Отменить товар
+                                </button>
+                            }
+                        </div>
+                    </div>
+                }
+            }
+            else
+            {
+                <div class="empty-state">
+                    <p>😕 У вас нет заказов</p>
+                </div>
+            }
+        </div>
+    </div>
+}
+
+<!-- Модальное окно отмены товара -->
+@if (showCancelModal)
+{
+    <div class="modal-overlay" @onclick="CloseCancelModal">
+        <div class="modal-content" @onclick:stopPropagation>
+            <div class="modal-header">
+                <h3>Отмена товара в заказе #@selectedOrderItem?.OrderId</h3>
+                <button class="modal-close" @onclick="CloseCancelModal">×</button>
+            </div>
+
+            <div class="modal-body">
+                <p><strong>Товар:</strong> @selectedOrderItem?.ProductName</p>
+                <p><strong>Количество:</strong> @selectedOrderItem?.Quantity шт.</p>
+                <p><strong>Сумма:</strong> @selectedOrderItem?.TotalPrice.ToString("N0") ₽</p>
+
+                <div class="cancel-reasons">
+                    <label><strong>Причина отмены:</strong></label>
+                    <select @bind="selectedReason" class="reason-select">
+                        <option value="">-- Выберите причину --</option>
+                        @foreach (var reason in cancelReasons)
+                        {
+                            <option value="@reason">@reason</option>
+                        }
+                        <option value="other">Другая причина...</option>
+                    </select>
+                </div>
+
+                @if (selectedReason == "other")
+                {
+                    <div class="custom-reason">
+                        <label>Укажите причину:</label>
+                        <textarea @bind="customReason" class="reason-textarea" rows="3" placeholder="Введите причину отмены..."></textarea>
+                    </div>
+                }
+            </div>
+
+            <div class="modal-actions">
+                <button class="btn-confirm" @onclick="ConfirmCancelOrderItem" disabled="@(!CanConfirm)">
+                    Подтвердить отмену
+                </button>
+                <button class="btn-secondary" @onclick="CloseCancelModal">Отмена</button>
+            </div>
+        </div>
+    </div>
+}
+
+<!-- Модальное окно результата -->
+@if (showResultModal)
+{
+    <div class="modal-overlay" @onclick="CloseResultModal">
+        <div class="modal-content result-modal @(isSuccess ? "success" : "error")" @onclick:stopPropagation>
+            <div class="modal-header">
+                <h3>@(isSuccess ? "✅ Успешно" : "❌ Ошибка")</h3>
+                <button class="modal-close" @onclick="CloseResultModal">×</button>
+            </div>
+            <div class="modal-body">
+                <p>@resultMessage</p>
+            </div>
+            <div class="modal-actions">
+                <button class="btn-primary" @onclick="CloseResultModal">OK</button>
+            </div>
+        </div>
+    </div>
+}
+
+@code {
+    private List<SellerOrderItemDto> sellerOrderItems = new();
+    private List<SellerOrderItemDto> filteredOrderItems = new();
+    private string selectedStatus = "";
+    private int? searchOrderId = null;
+    private bool isLoading = true;
+
+    private bool showCancelModal = false;
+    private SellerOrderItemDto? selectedOrderItem = null;
+    private string selectedReason = "";
+    private string customReason = "";
+
+    private bool showResultModal = false;
+    private string resultMessage = "";
+    private bool isSuccess = true;
+
+    private List<string> cancelReasons = new()
+    {
+        "Закончился товар на складе",
+        "Обнаружен брак товара",
+        "Товар поврежден",
+        "Товар снят с продажи",
+        "Ошибка в цене товара",
+        "Невозможно доставить в регион"
+    };
+
+    protected override async System.Threading.Tasks.Task OnInitializedAsync()
+    {
+        await LoadSellerOrders();
+    }
+
+    private void OnFilterChanged()
+    {
+        ApplyFilters();
+    }
+
+    private async System.Threading.Tasks.Task LoadSellerOrders()
+    {
+        try
+        {
+            isLoading = true;
+            StateHasChanged();
+
+            var sellerId = await GetSellerId();
+
+            if (sellerId == null)
+            {
+                NavigationManager.NavigateTo("/");
+                return;
+            }
+
+            var orderItems = await Context.OrderItems
+                .Include(oi => oi.Order)
+                .Include(oi => oi.PresentCard)
+                    .ThenInclude(pc => pc.ProductPrices)
+                .Where(oi => oi.PresentCard.SellerId == sellerId.Value)
+                .ToListAsync();
+
+            var result = new List<SellerOrderItemDto>();
+
+            foreach (var oi in orderItems)
+            {
+                var lastStatus = await Context.StatusHistoryOrders
+                    .Include(sh => sh.DictionaryStatusHistory)
+                    .Where(sh => sh.OrderItemsId == oi.OrderItemsId)
+                    .OrderByDescending(sh => sh.DataEdit)
+                    .FirstOrDefaultAsync();
+
+                var status = lastStatus?.DictionaryStatusHistory?.StatusName ?? "Оформлен";
+                var price = oi.PresentCard.ProductPrices?.FirstOrDefault()?.Price ?? 0;
+
+                result.Add(new SellerOrderItemDto
+                {
+                    OrderItemId = oi.OrderItemsId,
+                    OrderId = oi.OrderId,
+                    PresentCardId = oi.PresentCardId,
+                    ProductName = oi.PresentCard.Name,
+                    Quantity = oi.Count,
+                    Price = price,
+                    Status = status,
+                    ReasonCancellation = oi.ReasonCancellation ?? "",
+                    BuyerEmail = oi.Order.ByerId,
+                    OrderDate = oi.Order.OrderDate ?? DateTime.Now,
+                    TotalPrice = price * oi.Count
+                });
+            }
+
+            sellerOrderItems = result.OrderByDescending(oi => oi.OrderDate).ToList();
+            filteredOrderItems = new List<SellerOrderItemDto>(sellerOrderItems);
+        }
+        catch (Exception ex)
+        {
+            Console.WriteLine($"Ошибка загрузки: {ex.Message}");
+            resultMessage = $"Ошибка загрузки: {ex.Message}";
+            isSuccess = false;
+            showResultModal = true;
+        }
+        finally
+        {
+            isLoading = false;
+            StateHasChanged();
+        }
+    }
+
+    private async Task<int?> GetSellerId()
+    {
+        try
+        {
+            var email = await JSRuntime.InvokeAsync<string>("localStorage.getItem", "userEmail");
+            if (string.IsNullOrEmpty(email)) return null;
+
+            var seller = await Context.Sellers.FirstOrDefaultAsync(s => s.Email == email);
+            return seller?.SellerId;
+        }
+        catch (Exception ex)
+        {
+            Console.WriteLine($"Ошибка получения ID продавца: {ex.Message}");
+            return null;
+        }
+    }
+
+    private void ApplyFilters()
+    {
+        var query = sellerOrderItems.AsEnumerable();
+
+        if (!string.IsNullOrEmpty(selectedStatus))
+        {
+            query = query.Where(o => o.Status == selectedStatus);
+        }
+
+        if (searchOrderId.HasValue && searchOrderId.Value > 0)
+        {
+            query = query.Where(o => o.OrderId == searchOrderId.Value);
+        }
+
+        filteredOrderItems = query.ToList();
+        StateHasChanged();
+    }
+
+    private void ShowCancelModal(SellerOrderItemDto item)
+    {
+        selectedOrderItem = item;
+        selectedReason = "";
+        customReason = "";
+        showCancelModal = true;
+        StateHasChanged();
+    }
+
+    private void CloseCancelModal()
+    {
+        showCancelModal = false;
+        selectedOrderItem = null;
+        selectedReason = "";
+        customReason = "";
+        StateHasChanged();
+    }
+
+    private bool CanConfirm => !string.IsNullOrEmpty(selectedReason) && selectedReason != "other" || 
+                                (selectedReason == "other" && !string.IsNullOrWhiteSpace(customReason));
+
+    private async System.Threading.Tasks.Task ConfirmCancelOrderItem()
+    {
+        var orderItemToCancel = selectedOrderItem;
+
+        if (orderItemToCancel == null) return;
+
+        try
+        {
+            var cancelReason = selectedReason == "other" ? customReason : selectedReason;
+
+            var orderItem = await Context.OrderItems
+                .FirstOrDefaultAsync(oi => oi.OrderItemsId == orderItemToCancel.OrderItemId);
+
+            if (orderItem == null)
+            {
+                throw new Exception("Товар в заказе не найден");
+            }
+
+            var currentStatus = await Context.StatusHistoryOrders
+                .Include(sh => sh.DictionaryStatusHistory)
+                .Where(sh => sh.OrderItemsId == orderItem.OrderItemsId)
+                .OrderByDescending(sh => sh.DataEdit)
+                .FirstOrDefaultAsync();
+
+            var currentStatusName = currentStatus?.DictionaryStatusHistory?.StatusName ?? "Оформлен";
+
+            if (currentStatusName == "Отменен")
+            {
+                throw new Exception("Товар уже отменен");
+            }
+
+            if (currentStatusName != "Оформлен")
+            {
+                throw new Exception("Товар нельзя отменить, так как он уже в обработке");
+            }
+
+            var cancelStatus = await Context.DictionaryStatusHistories
+                .FirstOrDefaultAsync(d => d.StatusName == "Отменен");
+
+            if (cancelStatus == null)
+            {
+                throw new Exception("Статус 'Отменен' не найден");
+            }
+
+            var statusHistory = new StatusHistoryOrder
+            {
+                OrderItemsId = orderItem.OrderItemsId,
+                DictionaryStatusHistoryId = cancelStatus.DictionaryStatusHistoryId,
+                DataEdit = DateTime.Now
+            };
+            await Context.StatusHistoryOrders.AddAsync(statusHistory);
+
+            // Обновляем причину отмены
+            orderItem.ReasonCancellation = cancelReason;
+
+            var currentOrder = await Context.Orders.FindAsync(orderItem.OrderId);
+            if (currentOrder != null)
+            {
+                decimal cancelledAmount = orderItemToCancel.Price * orderItem.Count;
+                currentOrder.TotalAmount -= cancelledAmount;
+            }
+
+            await Context.SaveChangesAsync();
+            orderItemToCancel.Status = "Отменен";
+            orderItemToCancel.ReasonCancellation = cancelReason;
+
+            ApplyFilters();
+            CloseCancelModal();
+
+            resultMessage = $"Товар \"{orderItemToCancel.ProductName}\" в заказе #{orderItemToCancel.OrderId} успешно отменен.\nПричина: {cancelReason}";
+            isSuccess = true;
+            showResultModal = true;
+        }
+        catch (Exception ex)
+        {
+            resultMessage = $"Ошибка отмены: {ex.Message}";
+            isSuccess = false;
+            showResultModal = true;
+        }
+    }
+    private async Task<bool> IsOrderFullyCancelled(int orderId)
+    {
+        var orderItems = await Context.OrderItems
+            .Where(oi => oi.OrderId == orderId)
+            .ToListAsync();
+
+        foreach (var item in orderItems)
+        {
+            var lastStatus = await Context.StatusHistoryOrders
+                .Include(sh => sh.DictionaryStatusHistory)
+                .Where(sh => sh.OrderItemsId == item.OrderItemsId)
+                .OrderByDescending(sh => sh.DataEdit)
+                .FirstOrDefaultAsync();
+
+            var status = lastStatus?.DictionaryStatusHistory?.StatusName ?? "Оформлен";
+        
+            if (status != "Отменен")
+            {
+                return false;
+            }
+        }
+        return true;
+    }
+    private void CloseResultModal()
+    {
+        showResultModal = false;
+        StateHasChanged();
+    }
+
+    private string GetStatusClass(string status)
+    {
+        return status switch
+        {
+            "Оформлен" => "status-new",
+            "Принят в работу" => "status-processing",
+            "В сборке" => "status-collecting",
+            "В доставке" => "status-delivery",
+            "Доставлен" => "status-delivered",
+            "Отменен" => "status-cancelled",
+            _ => "status-new"
+        };
+    }
+
+    private async System.Threading.Tasks.Task Logout()
+    {
+        AuthService.Logout();
+        await JSRuntime.InvokeVoidAsync("localStorage.removeItem", "userEmail");
+        await JSRuntime.InvokeVoidAsync("localStorage.removeItem", "userRole");
+        await JSRuntime.InvokeVoidAsync("localStorage.removeItem", "userName");
+        await JSRuntime.InvokeVoidAsync("localStorage.removeItem", "isAuthenticated");
+        NavigationManager.NavigateTo("/");
+    }
+
+    public class SellerOrderItemDto
+    {
+        public int OrderItemId { get; set; }
+        public int OrderId { get; set; }
+        public int PresentCardId { get; set; }
+        public string ProductName { get; set; } = string.Empty;
+        public int Quantity { get; set; }
+        public decimal Price { get; set; }
+        public string Status { get; set; } = string.Empty;
+        public string? ReasonCancellation { get; set; }
+        public string BuyerEmail { get; set; } = string.Empty;
+        public DateTime OrderDate { get; set; }
+        public decimal TotalPrice { get; set; }
+    }
+}
